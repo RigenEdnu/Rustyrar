@@ -1,6 +1,8 @@
 pub mod detect;
 pub mod formats;
 mod fsutil;
+#[cfg(unix)]
+mod links;
 pub mod model;
 pub mod ops;
 pub mod preview;
