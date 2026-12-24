@@ -164,3 +164,36 @@ jobs:
           appimage="$(ls dist/RustyRAR-*-x86_64.AppImage | head -n 1)"
           chmod +x "$appimage"
           LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a bash packaging/linux/smoke-test.sh "$appimage"
+
+  test:
+    name: Full test suite
+    if: startsWith(github.ref, 'refs/tags/')
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: Publish Linux release
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [build, smoke-rpm, smoke-appimage, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: dist
+
+      - name: Create checksums and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum RustyRAR-*-x86_64.AppImage rustyrar-*.x86_64.rpm > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --generate-notes \
+            RustyRAR-*-x86_64.AppImage \
+            rustyrar-*.x86_64.rpm \
+            SHA256SUMS.txt
