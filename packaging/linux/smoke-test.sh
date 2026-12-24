@@ -20,4 +20,4 @@ timeout 60 "$@" extract --to-folder "$work/bundle.tar.xz"
 
 out="$work/bundle/pkg"
 [ "$(readlink "$out/link")" = "run.sh" ]
-[ "$("$out/link")" = "salah" ]
+[ "$("$out/link")" = "rustyrar-ok" ]
