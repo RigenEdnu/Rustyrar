@@ -81,3 +81,86 @@ jobs:
           name: linux-packages
           path: dist/*
           if-no-files-found: error
+
+  smoke-rpm:
+    name: Smoke test RPM (fedora:45)
+    needs: build
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:45
+    timeout-minutes: 20
+    steps:
+      - name: Install download prerequisites
+        run: |
+          dnf install -y tar gzip
+          dnf clean all
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: dist
+
+      - name: Install RPM and verify sonames
+        run: |
+          dnf install -y ./dist/rustyrar-*.rpm
+          while IFS= read -r req; do
+            soname="${req%%()*}"
+            if ! ldconfig -p | grep -qF "$soname"; then
+              echo "Missing soname in ldconfig after RPM install: $soname" >&2
+              exit 1
+            fi
+          done < <(awk '/^Requires:/ { print $2 }' packaging/linux/rustyrar.spec)
+
+      - name: Smoke test CLI
+        run: |
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p "$work/src/pkg"
+          printf '#!/bin/sh\necho cli-ok\n' > "$work/src/pkg/run.sh"
+          chmod 755 "$work/src/pkg/run.sh"
+          ln -s run.sh "$work/src/pkg/link"
+          rustyrar create "$work/test.tar.gz" "$work/src/pkg"
+          rustyrar extract "$work/test.tar.gz" --output "$work/out"
+          [ "$(readlink "$work/out/pkg/link")" = "run.sh" ]
+          [ "$("$work/out/pkg/link")" = "cli-ok" ]
+
+      - name: Smoke test GUI in Xvfb
+        run: |
+          dnf install -y xorg-x11-server-Xvfb mesa-dri-drivers xz
+          dnf clean all
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a bash packaging/linux/smoke-test.sh rustyrar-desktop
+
+  smoke-appimage:
+    name: Smoke test AppImage (ubuntu-22.04)
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-packages
+          path: dist
+
+      - name: Prepare Ubuntu 22.04 without libfuse2
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb fuse3 libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libxcursor1 libxi6
+          sudo apt-get remove -y libfuse2 || true
+          if ldconfig -p | grep -q 'libfuse\.so\.2'; then
+            echo "libfuse.so.2 still present" >&2
+            exit 1
+          fi
+
+      - name: Smoke test AppImage in Xvfb
+        run: |
+          appimage="$(ls dist/RustyRAR-*-x86_64.AppImage | head -n 1)"
+          chmod +x "$appimage"
+          LIBGL_ALWAYS_SOFTWARE=1 xvfb-run -a bash packaging/linux/smoke-test.sh "$appimage"
