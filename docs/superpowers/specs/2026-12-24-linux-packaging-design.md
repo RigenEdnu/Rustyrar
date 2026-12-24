@@ -87,7 +87,8 @@ Ekstrak TAR, ZIP, dan 7z:
 Buat TAR, ZIP, dan 7z:
 
 - Symlink di dalam folder disimpan sebagai symlink jika lolos aturan ekstrak di
-  atas, dihitung dari akar arsip. Symlink rusak yang lolos aturan ikut disimpan.
+  atas, dengan folder input sebagai batasnya. Jadi `project/l -> ../lain.txt`
+  dianggap keluar folder. Symlink rusak yang lolos aturan ikut disimpan.
 - Symlink yang tidak lolos, misalnya absolut atau keluar
   folder: jika menunjuk file reguler, isinya yang disimpan, seperti sekarang.
   Jika menunjuk direktori atau rusak, pembuatan arsip berhenti dengan error yang
