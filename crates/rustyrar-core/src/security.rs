@@ -200,13 +200,20 @@ mod tests {
             "C:\\Users\\victim\\bad.txt",
             "D:relative_drive.txt",
             "//server/share/file.txt",
-            "dir/CON.txt",
-            "nul",
             "foo\0bar.txt",
         ];
         for bad in bad_cases {
             let res = sanitize_extract_path(dir.path(), bad);
             assert!(res.is_err(), "expected Zip-Slip rejection for '{bad}'");
+        }
+    }
+
+    #[test]
+    fn reserved_device_names_are_rejected_only_on_windows() {
+        let dir = TempDir::new().unwrap();
+        for name in ["dir/CON.txt", "nul", "src/aux.c"] {
+            let res = sanitize_extract_path(dir.path(), name);
+            assert_eq!(res.is_err(), cfg!(windows), "{name}");
         }
     }
 
