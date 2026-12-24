@@ -1,0 +1,83 @@
+name: Linux Packages
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*-linux.*"]
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+  pull_request:
+    paths-ignore:
+      - "website/**"
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build x86_64 packages
+    runs-on: ubuntu-latest
+    container:
+      image: almalinux:9
+    timeout-minutes: 45
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y gcc-c++ make pkgconf-pkg-config git-core rpm-build desktop-file-utils file xz bzip2 binutils
+          dnf clean all
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Resolve version and release
+        id: meta
+        run: |
+          version=$(awk -F'"' '/^version = / { print $2; exit }' crates/rustyrar-native/Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "Could not parse version from crates/rustyrar-native/Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            if [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-linux\.([0-9]+)$ ]]; then
+              tag_ver="${BASH_REMATCH[1]}"
+              release="${BASH_REMATCH[2]}"
+              if [ "$tag_ver" != "$version" ]; then
+                echo "Tag version $tag_ver does not match Cargo.toml version $version" >&2
+                exit 1
+              fi
+            else
+              echo "Invalid release tag format: $tag (expected v<version>-linux.<N>)" >&2
+              exit 1
+            fi
+          else
+            release="0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+      - name: Test core and CLI
+        run: cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli
+
+      - name: Build release binaries
+        run: |
+          cargo build --release --locked --manifest-path crates/rustyrar-native/Cargo.toml
+          cargo build --release --locked -p rustyrar-cli
+
+      - name: Package AppImage and RPM
+        run: bash packaging/linux/build-packages.sh "${{ steps.meta.outputs.version }}" "${{ steps.meta.outputs.release }}"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-packages
+          path: dist/*
+          if-no-files-found: error
