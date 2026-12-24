@@ -500,3 +500,139 @@ fn skips_pax_global_header() {
     assert!(!out.join("pax_global_header").exists());
     assert_eq!(fs::read_to_string(out.join("hello.txt")).unwrap(), "hello");
 }
+
+#[test]
+fn symlinks_survive_roundtrip() {
+    for format in FORMATS {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("pkg");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("f"), "hello").unwrap();
+        symlink("f", src.join("link")).unwrap();
+        symlink("sub", src.join("dirlink")).unwrap();
+        symlink("nothing", src.join("broken")).unwrap();
+
+        let archive = tmp.path().join(format!("s.{}", format.extension()));
+        create(vec![src], &archive, format, None).unwrap();
+
+        let out = tmp.path().join("out");
+        extract(&archive, &out, None).unwrap();
+        assert_eq!(fs::read_link(out.join("pkg/link")).unwrap(), Path::new("f"), "{format:?}");
+        assert_eq!(fs::read_link(out.join("pkg/dirlink")).unwrap(), Path::new("sub"), "{format:?}");
+        assert_eq!(fs::read_link(out.join("pkg/broken")).unwrap(), Path::new("nothing"), "{format:?}");
+    }
+}
+
+#[test]
+fn encrypted_symlinks_survive_roundtrip() {
+    for format in [ArchiveFormat::Zip, ArchiveFormat::SevenZ] {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("pkg");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("f"), "secret data").unwrap();
+        symlink("f", src.join("link")).unwrap();
+        symlink("sub", src.join("dirlink")).unwrap();
+        symlink("nothing", src.join("broken")).unwrap();
+
+        let archive = tmp.path().join(format!("enc.{}", format.extension()));
+        create(vec![src], &archive, format, Some("secret")).unwrap();
+
+        let out = tmp.path().join("out");
+        extract(&archive, &out, Some("secret")).unwrap();
+        assert_eq!(fs::read_link(out.join("pkg/link")).unwrap(), Path::new("f"), "{format:?}");
+        assert_eq!(fs::read_link(out.join("pkg/dirlink")).unwrap(), Path::new("sub"), "{format:?}");
+        assert_eq!(fs::read_link(out.join("pkg/broken")).unwrap(), Path::new("nothing"), "{format:?}");
+    }
+}
+
+#[test]
+fn outside_file_link_is_stored_as_content() {
+    for format in FORMATS {
+        let tmp = TempDir::new().unwrap();
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, "from outside").unwrap();
+
+        let src = tmp.path().join("pkg");
+        fs::create_dir(&src).unwrap();
+        symlink(&outside, src.join("abs")).unwrap();
+        symlink("../outside.txt", src.join("rel")).unwrap();
+
+        let archive = tmp.path().join(format!("out_f.{}", format.extension()));
+        create(vec![src], &archive, format, None).unwrap();
+
+        let out = tmp.path().join("out");
+        extract(&archive, &out, None).unwrap();
+        assert!(fs::symlink_metadata(out.join("pkg/abs")).unwrap().file_type().is_file(), "{format:?}");
+        assert!(fs::symlink_metadata(out.join("pkg/rel")).unwrap().file_type().is_file(), "{format:?}");
+        assert_eq!(fs::read_to_string(out.join("pkg/abs")).unwrap(), "from outside", "{format:?}");
+        assert_eq!(fs::read_to_string(out.join("pkg/rel")).unwrap(), "from outside", "{format:?}");
+    }
+}
+
+#[test]
+fn outside_dir_link_is_an_error() {
+    for format in FORMATS {
+        let tmp = TempDir::new().unwrap();
+        let outside_dir = tmp.path().join("outside_dir");
+        fs::create_dir(&outside_dir).unwrap();
+
+        let src = tmp.path().join("pkg");
+        fs::create_dir(&src).unwrap();
+        symlink(&outside_dir, src.join("abs")).unwrap();
+
+        let archive = tmp.path().join(format!("out_d.{}", format.extension()));
+        let res = create(vec![src], &archive, format, None);
+        match res {
+            Err(RustyRarError::InvalidInput(msg)) => {
+                assert!(msg.contains("pkg/abs"), "{format:?}: {msg}");
+            }
+            other => panic!("expected InvalidInput for {format:?}, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn selected_directory_link_is_followed() {
+    for format in FORMATS {
+        let tmp = TempDir::new().unwrap();
+        let pkg = tmp.path().join("pkg");
+        fs::create_dir(&pkg).unwrap();
+        fs::write(pkg.join("f"), "inside").unwrap();
+        let alias = tmp.path().join("alias");
+        symlink(&pkg, &alias).unwrap();
+
+        let archive = tmp.path().join(format!("sel_d.{}", format.extension()));
+        create(vec![alias], &archive, format, None).unwrap();
+
+        let out = tmp.path().join("out");
+        extract(&archive, &out, None).unwrap();
+        assert_eq!(fs::read_to_string(out.join("alias/f")).unwrap(), "inside", "{format:?}");
+    }
+}
+
+#[test]
+fn fifo_is_an_error() {
+    for format in FORMATS {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("pkg");
+        fs::create_dir(&src).unwrap();
+        let pipe = src.join("pipe");
+        let status = std::process::Command::new("mkfifo").arg(&pipe).status().unwrap();
+        assert!(status.success());
+
+        let archive = tmp.path().join(format!("fifo.{}", format.extension()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(create(vec![src], &archive, format, None));
+        });
+        let res = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("hung on FIFO for {format:?}"));
+        match res {
+            Err(RustyRarError::InvalidInput(msg)) => {
+                assert!(msg.contains("pipe"), "{format:?}: {msg}");
+            }
+            other => panic!("expected InvalidInput for {format:?}, got {other:?}"),
+        }
+    }
+}
