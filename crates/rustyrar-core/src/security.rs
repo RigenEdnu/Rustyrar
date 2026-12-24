@@ -8,7 +8,7 @@ use crate::RustyRarError;
 /// Enforces strict Zip-Slip protection:
 /// - Rejects NUL bytes, drive prefixes (`C:\`), UNC prefixes (`\\host\share`), root `/`, and `..`.
 /// - Normalizes Windows and POSIX separators (`\` -> `/`).
-/// - Rejects Windows reserved device names (`CON`, `NUL`, `COM1`, etc.).
+/// - Rejects Windows reserved device names (`CON`, `NUL`, `COM1`, etc.) on Windows.
 /// - Ensures every existing parent directory along the resolved path does not escape
 ///   `dest_root` via symlinks/junctions.
 pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<PathBuf, RustyRarError> {
@@ -22,7 +22,7 @@ pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<P
 
     let mut out = dest_root.to_path_buf();
     for segment in rel.split('/') {
-        if is_windows_reserved_name(segment) {
+        if cfg!(windows) && is_windows_reserved_name(segment) {
             return Err(RustyRarError::UnsafePath {
                 entry: raw_entry_path.to_owned(),
                 reason: format!("reserved Windows device name '{segment}'"),
