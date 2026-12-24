@@ -75,6 +75,8 @@ Right-click any archive in Windows Explorer and choose **Extract Here**, **Extra
 | `.tar` | Yes | Yes | Yes | - |
 | `.tar.gz` / `.tgz` | Yes | Yes | Yes | - |
 | `.tar.zst` / `.tzst` | Yes | Yes | Yes | - |
+| `.tar.xz` / `.txz` | Yes | Yes | Extract-only | - |
+| `.tar.bz2` / `.tbz2` | Yes | Yes | Extract-only | - |
 | `.gz` | Yes | Yes | Yes | - |
 | `.zst` | Yes | Yes | Yes | - |
 
@@ -109,6 +111,20 @@ docs/                  Brand guidelines
 ## Building from Source
 
 ### Linux
+
+Prebuilt x86_64 packages (AppImage and RPM) are available on [GitHub Releases](https://github.com/RigenEdnu/Rustyrar/releases) for Linux distributions with glibc 2.34+ (Ubuntu 22.04+, Debian 12+, RHEL 9+, Fedora 35+).
+
+- **RPM (Fedora / RHEL):**
+  ```sh
+  sudo dnf install ./rustyrar-*.rpm
+  ```
+- **AppImage (GUI):** requires `fusermount3` (`fuse3`).
+  ```sh
+  chmod +x RustyRAR-*-x86_64.AppImage
+  ./RustyRAR-*-x86_64.AppImage
+  ```
+
+Known Linux limitations: drag-and-drop does not work on Wayland yet, there is no automatic updater, and symlinks inside `.rar` archives are not restored.
 
 The native desktop app uses eframe on Wayland or X11. It has its own Cargo
 workspace. Build it from the repository root with stable Rust, a C/C++ toolchain,
