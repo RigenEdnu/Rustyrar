@@ -3018,9 +3018,11 @@ name = "rustyrar-core"
 version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
+ "bzip2 0.6.1",
  "chrono",
  "crc32fast",
  "flate2",
+ "lzma-rust2",
  "rayon",
  "serde",
  "sevenz-rust",
