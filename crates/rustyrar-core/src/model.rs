@@ -11,6 +11,8 @@ pub enum ArchiveFormat {
     Tar,
     TarGz,
     TarZst,
+    TarXz,
+    TarBz2,
     Gz,
     Zst,
 }
@@ -25,6 +27,8 @@ impl ArchiveFormat {
             Self::Tar => "TAR",
             Self::TarGz => "TAR.GZ",
             Self::TarZst => "TAR.ZST",
+            Self::TarXz => "TAR.XZ",
+            Self::TarBz2 => "TAR.BZ2",
             Self::Gz => "GZ",
             Self::Zst => "ZST",
         }
@@ -39,6 +43,8 @@ impl ArchiveFormat {
             Self::Tar => "tar",
             Self::TarGz => "tar.gz",
             Self::TarZst => "tar.zst",
+            Self::TarXz => "tar.xz",
+            Self::TarBz2 => "tar.bz2",
             Self::Gz => "gz",
             Self::Zst => "zst",
         }

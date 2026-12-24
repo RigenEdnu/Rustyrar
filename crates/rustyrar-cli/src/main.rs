@@ -92,7 +92,7 @@ enum Commands {
         #[arg(short = 'j', long, default_value_t = 0)]
         threads: usize,
     },
-    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .gz, .zst)
+    /// Extract an archive (.zip, .rar, .7z, .tar, .tar.gz, .tar.zst, .tar.xz, .tar.bz2, .gz, .zst)
     Extract {
         archive: PathBuf,
         /// Extract directly beside the archive

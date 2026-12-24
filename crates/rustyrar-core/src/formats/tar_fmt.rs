@@ -19,14 +19,29 @@ use crate::progress::{CancelToken, ProgressTracker, TrackedReader, TrackedWriter
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
 use crate::RustyRarError;
 
+fn open_tar_stream(path: &Path, format: ArchiveFormat) -> Result<Box<dyn Read>, RustyRarError> {
+    let file = BufReader::new(File::open(path)?);
+    match format {
+        ArchiveFormat::Tar => Ok(Box::new(file)),
+        ArchiveFormat::TarGz => Ok(Box::new(GzDecoder::new(file))),
+        ArchiveFormat::TarZst => Ok(Box::new(zstd::stream::read::Decoder::new(file)?)),
+        ArchiveFormat::TarXz => Ok(Box::new(lzma_rust2::XzReader::new_mem_limit(
+            file,
+            true,
+            512 * 1024,
+        ))),
+        ArchiveFormat::TarBz2 => Ok(Box::new(bzip2::read::MultiBzDecoder::new(file))),
+        _ => Err(RustyRarError::UnsupportedFormat(path.display().to_string())),
+    }
+}
+
 pub fn list_tar(path: &Path, format: ArchiveFormat) -> Result<ArchiveListing, RustyRarError> {
     let entries = match format {
-        ArchiveFormat::Tar => read_tar_entries(BufReader::new(File::open(path)?))?,
-        ArchiveFormat::TarGz => read_tar_entries(GzDecoder::new(BufReader::new(File::open(path)?)))?,
-        ArchiveFormat::TarZst => {
-            let dec = zstd::stream::read::Decoder::new(BufReader::new(File::open(path)?))?;
-            read_tar_entries(dec)?
-        }
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => read_tar_entries(open_tar_stream(path, format)?)?,
         ArchiveFormat::Gz => {
             let archive_size = fs::metadata(path)?.len();
             let inner_name = gzip_inner_name(path);
@@ -237,8 +252,12 @@ pub fn extract_tar(
                 average_speed_mb_s: snap.speed_mb_s,
             })
         }
-        ArchiveFormat::Tar => extract_tar_stream(
-            BufReader::new(File::open(archive_path)?),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => extract_tar_stream(
+            open_tar_stream(archive_path, format)?,
             dest_dir,
             format,
             selected,
@@ -246,19 +265,6 @@ pub fn extract_tar(
             tracker,
             cancel,
         ),
-        ArchiveFormat::TarGz => extract_tar_stream(
-            GzDecoder::new(BufReader::new(File::open(archive_path)?)),
-            dest_dir,
-            format,
-            selected,
-            overwrite,
-            tracker,
-            cancel,
-        ),
-        ArchiveFormat::TarZst => {
-            let dec = zstd::stream::read::Decoder::new(BufReader::new(File::open(archive_path)?))?;
-            extract_tar_stream(dec, dest_dir, format, selected, overwrite, tracker, cancel)
-        }
         _ => Err(RustyRarError::UnsupportedFormat(
             archive_path.display().to_string(),
         )),
@@ -395,24 +401,17 @@ pub fn test_tar(
                 ok: true,
             });
         }
-        ArchiveFormat::Tar => test_tar_stream(
-            BufReader::new(File::open(archive_path)?),
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => test_tar_stream(
+            open_tar_stream(archive_path, format)?,
             archive_path,
             format,
             tracker,
             cancel,
         ),
-        ArchiveFormat::TarGz => test_tar_stream(
-            GzDecoder::new(BufReader::new(File::open(archive_path)?)),
-            archive_path,
-            format,
-            tracker,
-            cancel,
-        ),
-        ArchiveFormat::TarZst => {
-            let dec = zstd::stream::read::Decoder::new(BufReader::new(File::open(archive_path)?))?;
-            test_tar_stream(dec, archive_path, format, tracker, cancel)
-        }
         _ => Err(RustyRarError::UnsupportedFormat(
             archive_path.display().to_string(),
         )),
@@ -473,15 +472,12 @@ pub fn preview_tar_or_gz(
             let total = buf.len() as u64;
             Ok(build_preview(entry_path, &buf, total))
         }
-        ArchiveFormat::Tar => read_tar_entry_preview(BufReader::new(File::open(archive_path)?), entry_path, max_bytes),
-        ArchiveFormat::TarGz => read_tar_entry_preview(
-            GzDecoder::new(BufReader::new(File::open(archive_path)?)),
-            entry_path,
-            max_bytes,
-        ),
-        ArchiveFormat::TarZst => {
-            let dec = zstd::stream::read::Decoder::new(BufReader::new(File::open(archive_path)?))?;
-            read_tar_entry_preview(dec, entry_path, max_bytes)
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2 => {
+            read_tar_entry_preview(open_tar_stream(archive_path, format)?, entry_path, max_bytes)
         }
         _ => Err(RustyRarError::UnsupportedFormat(
             archive_path.display().to_string(),

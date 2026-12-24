@@ -2,8 +2,9 @@ use bzip2::Compression;
 use bzip2::write::BzEncoder;
 use lzma_rust2::{XzOptions, XzWriter};
 use rustyrar_core::{
-    ArchiveFormat, CancelToken, ExtractOptions, ExtractTarget, PreviewContent, ProgressTracker,
-    RustyRarError, archive_folder_stem, extract_archive, list_archive, preview_entry, test_archive,
+    ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
+    PreviewContent, ProgressTracker, RustyRarError, archive_folder_stem, create_archive,
+    extract_archive, list_archive, preview_entry, test_archive,
 };
 use std::fs;
 use std::io::Write;
@@ -158,5 +159,22 @@ fn plain_xz_and_creation_are_unsupported() {
     fs::write(&p, encode_xz(b"just plain text, not tar")).unwrap();
     let res = list_archive(&p, None);
     assert!(matches!(res, Err(RustyRarError::UnsupportedFormat(_))), "{res:?}");
-    let _ = ArchiveFormat::Tar;
+
+    let input = tmp.path().join("in.txt");
+    fs::write(&input, "x").unwrap();
+    for (format, ext) in [
+        (ArchiveFormat::TarXz, "tar.xz"),
+        (ArchiveFormat::TarBz2, "tar.bz2"),
+    ] {
+        let opts = CreateOptions {
+            inputs: vec![input.clone()],
+            output_path: tmp.path().join(format!("out.{ext}")),
+            format,
+            level: CompressionLevel::Fast,
+            password: None,
+            threads: 1,
+        };
+        let res = create_archive(&opts, &ProgressTracker::noop("create"), &CancelToken::new());
+        assert!(matches!(res, Err(RustyRarError::UnsupportedFormat(_))), "{format:?}: {res:?}");
+    }
 }

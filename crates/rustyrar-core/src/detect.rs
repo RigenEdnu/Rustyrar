@@ -28,6 +28,12 @@ pub fn detect_by_extension(path: &Path) -> Result<ArchiveFormat, RustyRarError> 
     if name.ends_with(".tar.zst") || name.ends_with(".tzst") {
         return Ok(ArchiveFormat::TarZst);
     }
+    if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+        return Ok(ArchiveFormat::TarXz);
+    }
+    if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz") {
+        return Ok(ArchiveFormat::TarBz2);
+    }
 
     match path
         .extension()
@@ -98,6 +104,40 @@ fn detect_by_magic(path: &Path) -> Result<Option<ArchiveFormat>, RustyRarError> 
         return Ok(Some(ArchiveFormat::Zst));
     }
 
+    // XZ: FD 37 7A 58 5A 00 -> check extension or inner tar header
+    if buf.starts_with(&[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) {
+        let lower = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if lower.ends_with(".tar.xz") || lower.ends_with(".txz") || xz_holds_tar(path) {
+            return Ok(Some(ArchiveFormat::TarXz));
+        }
+        return Ok(None);
+    }
+
+    // BZ2: BZh[1-9] + 31 41 59 26 53 59 -> check extension or inner tar header
+    if buf.len() >= 10
+        && buf.starts_with(b"BZh")
+        && (b'1'..=b'9').contains(&buf[3])
+        && &buf[4..10] == [0x31, 0x41, 0x59, 0x26, 0x53, 0x59]
+    {
+        let lower = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if lower.ends_with(".tar.bz2")
+            || lower.ends_with(".tbz2")
+            || lower.ends_with(".tbz")
+            || bz2_holds_tar(path)
+        {
+            return Ok(Some(ArchiveFormat::TarBz2));
+        }
+        return Ok(None);
+    }
+
     // TAR: "ustar" at offset 257
     if buf.len() >= 263 && &buf[257..262] == b"ustar" {
         return Ok(Some(ArchiveFormat::Tar));
@@ -126,6 +166,24 @@ fn zstd_holds_tar(path: &Path) -> bool {
     read_exact_prefix(&mut decoder, &mut inner) && &inner[257..262] == b"ustar"
 }
 
+fn xz_holds_tar(path: &Path) -> bool {
+    let Ok(f) = File::open(path) else {
+        return false;
+    };
+    let mut decoder = lzma_rust2::XzReader::new_mem_limit(f, true, 512 * 1024);
+    let mut inner = [0u8; 265];
+    read_exact_prefix(&mut decoder, &mut inner) && &inner[257..262] == b"ustar"
+}
+
+fn bz2_holds_tar(path: &Path) -> bool {
+    let Ok(f) = File::open(path) else {
+        return false;
+    };
+    let mut decoder = bzip2::read::MultiBzDecoder::new(f);
+    let mut inner = [0u8; 265];
+    read_exact_prefix(&mut decoder, &mut inner) && &inner[257..262] == b"ustar"
+}
+
 fn read_exact_prefix<R: Read>(reader: &mut R, buf: &mut [u8]) -> bool {
     let mut filled = 0;
     while filled < buf.len() {
@@ -145,7 +203,23 @@ pub fn archive_folder_stem(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("archive");
     let lower = name.to_ascii_lowercase();
-    for suffix in [".tar.gz", ".tar.zst", ".tgz", ".tzst", ".zip", ".7z", ".rar", ".tar", ".gz", ".zst"] {
+    for suffix in [
+        ".tar.gz",
+        ".tar.zst",
+        ".tar.xz",
+        ".tar.bz2",
+        ".tgz",
+        ".tzst",
+        ".txz",
+        ".tbz2",
+        ".tbz",
+        ".zip",
+        ".7z",
+        ".rar",
+        ".tar",
+        ".gz",
+        ".zst",
+    ] {
         if lower.ends_with(suffix) && name.len() > suffix.len() {
             return name[..name.len() - suffix.len()].to_owned();
         }

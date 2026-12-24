@@ -19,9 +19,12 @@ pub fn list_archive(
         ArchiveFormat::Zip => zip_fmt::list_zip(archive_path, password),
         ArchiveFormat::SevenZ => sevenz_fmt::list_7z(archive_path, password),
         ArchiveFormat::Rar => rar_fmt::list_rar(archive_path, password),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
-            tar_fmt::list_tar(archive_path, format)
-        }
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2
+        | ArchiveFormat::Gz => tar_fmt::list_tar(archive_path, format),
         ArchiveFormat::Zst => zstd_fmt::list_zst(archive_path),
     }
 }
@@ -92,17 +95,20 @@ pub fn extract_archive(
             tracker,
             cancel,
         ),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
-            tar_fmt::extract_tar(
-                &opts.archive_path,
-                &dest_dir,
-                format,
-                &opts.selected_entries,
-                opts.overwrite,
-                tracker,
-                cancel,
-            )
-        }
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2
+        | ArchiveFormat::Gz => tar_fmt::extract_tar(
+            &opts.archive_path,
+            &dest_dir,
+            format,
+            &opts.selected_entries,
+            opts.overwrite,
+            tracker,
+            cancel,
+        ),
         ArchiveFormat::Zst => zstd_fmt::extract_zst(
             &opts.archive_path,
             &dest_dir,
@@ -123,7 +129,7 @@ pub fn create_archive(
 ) -> Result<OperationSummary, RustyRarError> {
     if !opts.format.supports_create() {
         return Err(RustyRarError::UnsupportedFormat(format!(
-            "creating {} archives is not supported (RAR is extract-only)",
+            "creating {} archives is not supported",
             opts.format.label()
         )));
     }
@@ -170,9 +176,12 @@ pub fn create_archive(
             tracker,
             cancel,
         ),
-        ArchiveFormat::Rar => Err(RustyRarError::UnsupportedFormat(
-            "creating RAR archives is not supported".to_owned(),
-        )),
+        ArchiveFormat::Rar | ArchiveFormat::TarXz | ArchiveFormat::TarBz2 => {
+            Err(RustyRarError::UnsupportedFormat(format!(
+                "creating {} archives is not supported",
+                opts.format.label()
+            )))
+        }
     };
     cancelled_or(result, cancel)
 }
@@ -190,9 +199,12 @@ pub fn test_archive(
         ArchiveFormat::Zip => zip_fmt::test_zip(archive_path, pw, tracker, cancel),
         ArchiveFormat::SevenZ => sevenz_fmt::test_7z(archive_path, pw, tracker, cancel),
         ArchiveFormat::Rar => rar_fmt::test_rar(archive_path, pw, tracker, cancel),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
-            tar_fmt::test_tar(archive_path, format, tracker, cancel)
-        }
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2
+        | ArchiveFormat::Gz => tar_fmt::test_tar(archive_path, format, tracker, cancel),
         ArchiveFormat::Zst => zstd_fmt::test_zst(archive_path, tracker, cancel),
     };
     cancelled_or(result, cancel)
@@ -210,9 +222,12 @@ pub fn preview_entry(
         ArchiveFormat::Zip => zip_fmt::preview_zip(archive_path, entry_path, pw),
         ArchiveFormat::SevenZ => sevenz_fmt::preview_7z(archive_path, entry_path, pw),
         ArchiveFormat::Rar => rar_fmt::preview_rar(archive_path, entry_path, pw),
-        ArchiveFormat::Tar | ArchiveFormat::TarGz | ArchiveFormat::TarZst | ArchiveFormat::Gz => {
-            tar_fmt::preview_tar_or_gz(archive_path, format, entry_path)
-        }
+        ArchiveFormat::Tar
+        | ArchiveFormat::TarGz
+        | ArchiveFormat::TarZst
+        | ArchiveFormat::TarXz
+        | ArchiveFormat::TarBz2
+        | ArchiveFormat::Gz => tar_fmt::preview_tar_or_gz(archive_path, format, entry_path),
         ArchiveFormat::Zst => zstd_fmt::preview_zst(archive_path, entry_path),
     }
 }
