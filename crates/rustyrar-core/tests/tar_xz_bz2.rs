@@ -2,8 +2,8 @@ use bzip2::Compression;
 use bzip2::write::BzEncoder;
 use lzma_rust2::{XzOptions, XzWriter};
 use rustyrar_core::{
-    ArchiveFormat, CancelToken, ExtractOptions, ExtractTarget, ProgressTracker, RustyRarError,
-    archive_folder_stem, extract_archive, list_archive, preview_entry, test_archive,
+    ArchiveFormat, CancelToken, ExtractOptions, ExtractTarget, PreviewContent, ProgressTracker,
+    RustyRarError, archive_folder_stem, extract_archive, list_archive, preview_entry, test_archive,
 };
 use std::fs;
 use std::io::Write;
@@ -55,7 +55,10 @@ fn lists_previews_tests_and_extracts() {
         assert_eq!(listing.entries[0].path, "pkg/hello.txt");
 
         let preview = preview_entry(path, "pkg/hello.txt", None).unwrap();
-        assert_eq!(preview.text.as_deref(), Some("hello tar.xz and tar.bz2\n"));
+        match preview {
+            PreviewContent::Text { text, .. } => assert_eq!(text, "hello tar.xz and tar.bz2\n"),
+            other => panic!("expected Text preview, got {other:?}"),
+        }
 
         let summary = test_archive(path, None, &ProgressTracker::noop("test"), &CancelToken::new()).unwrap();
         assert!(summary.ok);
