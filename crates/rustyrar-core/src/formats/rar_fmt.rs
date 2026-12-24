@@ -4,6 +4,7 @@ use std::path::Path;
 use unrar::Archive;
 
 use crate::formats::{build_listing, make_entry, matches_selection};
+use crate::fsutil::create_output_file;
 use crate::model::{ArchiveFormat, ArchiveListing, OperationSummary, PreviewContent, TestSummary};
 use crate::preview::build_preview;
 use crate::progress::{CancelToken, ProgressTracker};
@@ -100,8 +101,9 @@ pub fn extract_rar(
             return Err(RustyRarError::AlreadyExists(target.display().to_string()));
         }
 
+        let mode = rar_unix_mode(entry.file_attr);
         let (data, next) = header.read().map_err(map_rar_error)?;
-        let mut out = BufWriter::new(File::create(&target)?);
+        let mut out = BufWriter::new(create_output_file(&target, mode)?);
         out.write_all(&data)?;
         out.flush()?;
 
@@ -214,6 +216,14 @@ fn format_dos_time(dos: u32) -> Option<String> {
     Some(time.format("%Y-%m-%d %H:%M:%S").to_string())
 }
 
+fn rar_unix_mode(file_attr: u32) -> Option<u32> {
+    if file_attr <= 0xFFFF && (file_attr & 0o170000) == 0o100000 && (file_attr & 0o400) != 0 {
+        Some(file_attr)
+    } else {
+        None
+    }
+}
+
 fn map_rar_error(err: unrar::error::UnrarError) -> RustyRarError {
     use unrar::error::Code;
     match err.code {
@@ -225,12 +235,21 @@ fn map_rar_error(err: unrar::error::UnrarError) -> RustyRarError {
 
 #[cfg(test)]
 mod tests {
-    use super::format_dos_time;
+    use super::{format_dos_time, rar_unix_mode};
 
     #[test]
     fn dos_time_is_decoded() {
         let dos = (46 << 25) | (12 << 21) | (23 << 16) | (14 << 11) | (45 << 5) | 15;
         assert_eq!(format_dos_time(dos).as_deref(), Some("2026-12-23 14:45:30"));
         assert_eq!(format_dos_time(0), None);
+    }
+
+    #[test]
+    fn rar_unix_mode_accepts_only_readable_regular_files() {
+        assert_eq!(rar_unix_mode(0o100755), Some(0o100755));
+        assert_eq!(rar_unix_mode(0x20), None);
+        assert_eq!(rar_unix_mode(0o040755), None);
+        assert_eq!(rar_unix_mode(0o100000), None);
+        assert_eq!(rar_unix_mode(0x0001_81A4), None);
     }
 }

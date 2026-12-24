@@ -7,6 +7,7 @@ use std::path::Path;
 use tar::{Archive, Builder, EntryType};
 
 use crate::formats::{build_listing, collect_input_items, format_unix_timestamp, make_entry, matches_selection};
+use crate::fsutil::create_output_file;
 use crate::model::{
     ArchiveEntry, ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent,
     TestSummary,
@@ -303,7 +304,8 @@ fn extract_tar_stream<R: Read>(
             return Err(RustyRarError::AlreadyExists(target.display().to_string()));
         }
 
-        let mut writer = TrackedWriter::new(BufWriter::new(File::create(&target)?), tracker, cancel);
+        let mode = entry.header().mode().ok();
+        let mut writer = TrackedWriter::new(BufWriter::new(create_output_file(&target, mode)?), tracker, cancel);
         io::copy(&mut entry, &mut writer)?;
         writer.flush()?;
         tracker.inc_files(1);

@@ -6,6 +6,7 @@ use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
+use crate::fsutil::create_output_file;
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
 };
@@ -112,6 +113,7 @@ struct PreparedZipEntry {
     archive_path: String,
     disk_path: std::path::PathBuf,
     is_dir: bool,
+    mode: Option<u32>,
     payload: PreparedZipPayload,
 }
 
@@ -146,6 +148,7 @@ pub fn create_zip(
                         archive_path: item.archive_path.clone(),
                         disk_path: item.disk_path.clone(),
                         is_dir: true,
+                        mode: item.mode,
                         payload: PreparedZipPayload::StreamFromDisk,
                     });
                 }
@@ -155,6 +158,7 @@ pub fn create_zip(
                         archive_path: item.archive_path.clone(),
                         disk_path: item.disk_path.clone(),
                         is_dir: false,
+                        mode: item.mode,
                         payload: PreparedZipPayload::InMemory(data),
                     })
                 } else {
@@ -162,6 +166,7 @@ pub fn create_zip(
                         archive_path: item.archive_path.clone(),
                         disk_path: item.disk_path.clone(),
                         is_dir: false,
+                        mode: item.mode,
                         payload: PreparedZipPayload::StreamFromDisk,
                     })
                 }
@@ -194,18 +199,23 @@ pub fn create_zip(
             continue;
         }
 
+        let entry_options = match entry.mode {
+            Some(m) => file_options.unix_permissions(m),
+            None => file_options,
+        };
+
         match entry.payload {
             PreparedZipPayload::InMemory(data) => {
-                writer.start_file(&entry.archive_path, file_options)?;
+                writer.start_file(&entry.archive_path, entry_options)?;
                 let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);
                 tw.write_all(&data)?;
                 tracker.inc_files(1);
             }
             PreparedZipPayload::StreamFromDisk => {
                 let opts = if fs::metadata(&entry.disk_path)?.len() > u32::MAX as u64 {
-                    file_options.large_file(true)
+                    entry_options.large_file(true)
                 } else {
-                    file_options
+                    entry_options
                 };
                 writer.start_file(&entry.archive_path, opts)?;
                 let mut f = BufReader::with_capacity(1024 * 1024, File::open(&entry.disk_path)?);
@@ -333,8 +343,9 @@ pub fn extract_zip(
                     if let Some(parent) = target.parent() {
                         fs::create_dir_all(parent)?;
                     }
+                    let mode = entry.unix_mode();
                     let mut writer = TrackedWriter::new(
-                        BufWriter::with_capacity(1024 * 1024, File::create(&target)?),
+                        BufWriter::with_capacity(1024 * 1024, create_output_file(&target, mode)?),
                         tracker,
                         cancel,
                     );

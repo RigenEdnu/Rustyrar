@@ -1,5 +1,6 @@
 pub mod detect;
 pub mod formats;
+mod fsutil;
 pub mod model;
 pub mod ops;
 pub mod preview;

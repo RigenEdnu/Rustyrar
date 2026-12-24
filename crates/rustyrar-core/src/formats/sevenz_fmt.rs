@@ -7,6 +7,7 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
+use crate::fsutil::create_output_file;
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
 };
@@ -92,12 +93,16 @@ pub fn create_7z(
     for item in items {
         cancel.check()?;
         tracker.set_current_file(&item.archive_path);
-        let entry = SevenZArchiveEntry::from_path(&item.disk_path, item.archive_path.clone());
+        let mut entry = SevenZArchiveEntry::from_path(&item.disk_path, item.archive_path.clone());
         if item.is_dir {
             writer
                 .push_archive_entry::<File>(entry, None)
                 .map_err(|e| map_7z_error(e, false))?;
         } else {
+            if let Some(m) = item.mode {
+                entry.has_windows_attributes = true;
+                entry.windows_attributes = 0x8000 | (m << 16);
+            }
             let f = TrackedReader::new(File::open(&item.disk_path)?, tracker, cancel);
             writer
                 .push_archive_entry(entry, Some(f))
@@ -182,7 +187,7 @@ pub fn extract_7z(
             }
 
             let mut writer =
-                TrackedWriter::new(BufWriter::new(File::create(&target)?), tracker, cancel);
+                TrackedWriter::new(BufWriter::new(create_output_file(&target, unix_mode(entry))?), tracker, cancel);
             io::copy(r, &mut writer)?;
             writer.flush()?;
             tracker.inc_files(1);
@@ -286,6 +291,14 @@ pub fn preview_7z(
         .map_err(|e| map_7z_error(e, password.is_some()))?;
 
     found.ok_or_else(|| RustyRarError::EntryNotFound(entry_path.to_owned()))
+}
+
+pub(crate) fn unix_mode(entry: &SevenZArchiveEntry) -> Option<u32> {
+    if entry.has_windows_attributes && (entry.windows_attributes & 0x8000) != 0 {
+        Some(entry.windows_attributes >> 16)
+    } else {
+        None
+    }
 }
 
 fn map_7z_error(err: sevenz_rust::Error, has_password: bool) -> RustyRarError {

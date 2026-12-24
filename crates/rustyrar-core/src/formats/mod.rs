@@ -20,6 +20,7 @@ pub struct InputItem {
     pub archive_path: String,
     pub is_dir: bool,
     pub size: u64,
+    pub mode: Option<u32>,
 }
 
 /// Recursively scan input paths with `walkdir` into clean relative archive entries.
@@ -50,13 +51,15 @@ pub fn collect_input_items(inputs: &[PathBuf]) -> Result<(Vec<InputItem>, u64), 
                 .ok_or_else(|| RustyRarError::InvalidInput("invalid input filename".to_owned()))?;
             let archive_path = normalize_archive_entry_path(file_name)?;
             if seen.insert(archive_path.clone()) {
-                let size = fs::metadata(raw_input)?.len();
+                let meta = fs::metadata(raw_input)?;
+                let size = meta.len();
                 total_bytes = total_bytes.saturating_add(size);
                 items.push(InputItem {
                     disk_path: raw_input.clone(),
                     archive_path,
                     is_dir: false,
                     size,
+                    mode: item_mode(&meta),
                 });
             }
             continue;
@@ -78,10 +81,11 @@ pub fn collect_input_items(inputs: &[PathBuf]) -> Result<(Vec<InputItem>, u64), 
                 continue;
             }
             let is_dir = entry.file_type().is_dir();
+            let meta = entry.metadata().ok();
             let size = if is_dir {
                 0
             } else {
-                entry.metadata().map(|m| m.len()).unwrap_or(0)
+                meta.as_ref().map(|m| m.len()).unwrap_or(0)
             };
             total_bytes = total_bytes.saturating_add(size);
             items.push(InputItem {
@@ -89,6 +93,7 @@ pub fn collect_input_items(inputs: &[PathBuf]) -> Result<(Vec<InputItem>, u64), 
                 archive_path,
                 is_dir,
                 size,
+                mode: if is_dir { None } else { meta.as_ref().and_then(item_mode) },
             });
         }
     }
@@ -197,4 +202,15 @@ pub fn matches_selection(entry_path: &str, selected: &[String]) -> bool {
 pub fn format_unix_timestamp(secs: u64) -> Option<String> {
     chrono::DateTime::from_timestamp(secs as i64, 0)
         .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+#[cfg(unix)]
+fn item_mode(meta: &fs::Metadata) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.mode())
+}
+
+#[cfg(not(unix))]
+fn item_mode(_meta: &fs::Metadata) -> Option<u32> {
+    None
 }
