@@ -228,6 +228,11 @@ impl ProgressTracker {
     }
 }
 
+/// Must not be `ErrorKind::Interrupted`: `io::copy` and `write_all` retry that kind forever.
+fn cancelled_io_error() -> io::Error {
+    io::Error::other("operation cancelled")
+}
+
 /// Reader wrapper that tracks processed bytes and aborts promptly on cancellation.
 pub struct TrackedReader<'a, R> {
     inner: R,
@@ -249,7 +254,7 @@ impl<R: Read> Read for TrackedReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.cancel
             .wait_if_paused()
-            .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, "operation cancelled"))?;
+            .map_err(|_| cancelled_io_error())?;
         let n = self.inner.read(buf)?;
         if n > 0 {
             self.tracker.inc_bytes(n as u64);
@@ -283,7 +288,7 @@ impl<W: Write> Write for TrackedWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.cancel
             .wait_if_paused()
-            .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, "operation cancelled"))?;
+            .map_err(|_| cancelled_io_error())?;
         let n = self.inner.write(buf)?;
         if n > 0 {
             self.tracker.inc_bytes(n as u64);
