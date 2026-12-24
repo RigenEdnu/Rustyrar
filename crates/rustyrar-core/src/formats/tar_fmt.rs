@@ -8,6 +8,8 @@ use tar::{Archive, Builder, EntryType};
 
 use crate::formats::{build_listing, collect_input_items, format_unix_timestamp, make_entry, matches_selection};
 use crate::fsutil::create_output_file;
+#[cfg(unix)]
+use crate::links::{create_links, PendingLink};
 use crate::model::{
     ArchiveEntry, ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent,
     TestSummary,
@@ -52,12 +54,15 @@ fn read_tar_entries<R: Read>(reader: R) -> Result<Vec<ArchiveEntry>, RustyRarErr
 
     for entry_res in archive.entries()? {
         let entry = entry_res?;
+        let header = entry.header();
+        let kind = header.entry_type();
+        if cfg!(unix) && kind.is_pax_global_extensions() {
+            continue;
+        }
         let raw_path = entry.path()?.to_string_lossy().into_owned();
         if raw_path.is_empty() || raw_path == "." || raw_path == "./" {
             continue;
         }
-        let header = entry.header();
-        let kind = header.entry_type();
         let is_dir = kind.is_dir();
         let size = header.size().unwrap_or(0);
         let modified = header.mtime().ok().and_then(format_unix_timestamp);
@@ -261,27 +266,59 @@ fn extract_tar_stream<R: Read>(
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     let mut archive = Archive::new(reader);
+    #[cfg(unix)]
+    let mut pending_links: Vec<PendingLink> = Vec::new();
     for entry_res in archive.entries()? {
         cancel.check()?;
         let mut entry = entry_res?;
+        let kind = entry.header().entry_type();
+        if cfg!(unix) && kind.is_pax_global_extensions() {
+            continue;
+        }
         let raw_path = entry.path()?.to_string_lossy().into_owned();
         if raw_path.is_empty() || raw_path == "." || raw_path == "./" {
             continue;
         }
-        let kind = entry.header().entry_type();
 
-        // Reject symlinks and hardlinks in untrusted archives to prevent Zip-Slip / link attacks.
         if kind == EntryType::Symlink || kind == EntryType::Link {
-            if let Ok(Some(link_target)) = entry.link_name() {
-                let link_str = link_target.to_string_lossy();
-                if sanitize_extract_path(dest_dir, &link_str).is_err() {
-                    return Err(RustyRarError::UnsafePath {
-                        entry: raw_path,
-                        reason: format!("symlink/hardlink target '{link_str}' escapes destination"),
-                    });
+            #[cfg(unix)]
+            {
+                let norm = normalize_archive_entry_path(&raw_path)?;
+                if norm.is_empty() || !matches_selection(&norm, selected) {
+                    continue;
                 }
+                let link_target = entry
+                    .link_name()?
+                    .ok_or_else(|| RustyRarError::UnsafePath {
+                        entry: raw_path.clone(),
+                        reason: "link entry has no target".to_owned(),
+                    })?;
+                let link_str = link_target.to_str().ok_or_else(|| RustyRarError::UnsafePath {
+                    entry: raw_path.clone(),
+                    reason: "link target is not valid UTF-8".to_owned(),
+                })?;
+                let pending = if kind == EntryType::Symlink {
+                    PendingLink::symlink(&raw_path, link_str)?
+                } else {
+                    PendingLink::hardlink(&raw_path, link_str)?
+                };
+                pending_links.push(pending);
+                continue;
             }
-            continue;
+            #[cfg(not(unix))]
+            {
+                // Reject symlinks and hardlinks in untrusted archives to prevent Zip-Slip / link attacks.
+                if let Ok(Some(link_target)) = entry.link_name() {
+                    let link_str = link_target.to_string_lossy();
+                    if sanitize_extract_path(dest_dir, &link_str).is_err() {
+                        return Err(RustyRarError::UnsafePath {
+                            entry: raw_path,
+                            reason: format!("symlink/hardlink target '{link_str}' escapes destination"),
+                        });
+                    }
+                }
+                continue;
+            }
         }
 
         let norm = normalize_archive_entry_path(&raw_path)?;
@@ -310,6 +347,9 @@ fn extract_tar_stream<R: Read>(
         writer.flush()?;
         tracker.inc_files(1);
     }
+
+    #[cfg(unix)]
+    create_links(dest_dir, &pending_links, overwrite, tracker, cancel)?;
 
     tracker.finish();
     let snap = tracker.snapshot();
@@ -383,6 +423,9 @@ fn test_tar_stream<R: Read>(
     for entry_res in archive.entries()? {
         cancel.check()?;
         let mut entry = entry_res?;
+        if cfg!(unix) && entry.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
         let raw_path = entry.path()?.to_string_lossy().into_owned();
         if raw_path.is_empty() || raw_path == "." || raw_path == "./" {
             continue;
@@ -446,6 +489,9 @@ fn read_tar_entry_preview<R: Read>(
     let mut archive = Archive::new(reader);
     for entry_res in archive.entries()? {
         let entry = entry_res?;
+        if cfg!(unix) && entry.header().entry_type().is_pax_global_extensions() {
+            continue;
+        }
         let raw_path = entry.path()?.to_string_lossy().into_owned();
         if let Ok(norm) = normalize_archive_entry_path(&raw_path) {
             if norm == target_norm && !entry.header().entry_type().is_dir() {

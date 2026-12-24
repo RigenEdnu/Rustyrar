@@ -8,6 +8,8 @@ use std::path::Path;
 
 use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
 use crate::fsutil::create_output_file;
+#[cfg(unix)]
+use crate::links::{create_links, read_symlink_target, PendingLink};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
 };
@@ -151,6 +153,10 @@ pub fn extract_7z(
 
     let dest_owned = dest_dir.to_path_buf();
     let selected_owned = selected.to_vec();
+    #[cfg(unix)]
+    let mut pending_links: Vec<PendingLink> = Vec::new();
+    #[cfg(unix)]
+    let mut link_err: Option<RustyRarError> = None;
 
     reader
         .for_each_entries(|entry, r| {
@@ -163,6 +169,20 @@ pub fn extract_7z(
             if norm.is_empty() || !matches_selection(&norm, &selected_owned) {
                 if !entry.is_directory() {
                     io::copy(r, &mut io::sink())?;
+                }
+                return Ok(true);
+            }
+
+            #[cfg(unix)]
+            if unix_mode(entry).is_some_and(|m| (m & 0o170000) == 0o120000) {
+                let res = read_symlink_target(&raw_name, r)
+                    .and_then(|target_str| PendingLink::symlink(&raw_name, &target_str));
+                match res {
+                    Ok(pending) => pending_links.push(pending),
+                    Err(e) => {
+                        link_err = Some(e);
+                        return Ok(false);
+                    }
                 }
                 return Ok(true);
             }
@@ -200,6 +220,13 @@ pub fn extract_7z(
                 map_7z_error(e, password.is_some())
             }
         })?;
+
+    #[cfg(unix)]
+    if let Some(e) = link_err {
+        return Err(e);
+    }
+    #[cfg(unix)]
+    create_links(dest_dir, &pending_links, overwrite, tracker, cancel)?;
 
     tracker.finish();
     let snap = tracker.snapshot();

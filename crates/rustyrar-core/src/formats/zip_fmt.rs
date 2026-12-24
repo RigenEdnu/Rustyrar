@@ -7,6 +7,8 @@ use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::formats::{build_listing, collect_input_items, make_entry, matches_selection};
 use crate::fsutil::create_output_file;
+#[cfg(unix)]
+use crate::links::{create_links, read_symlink_target, PendingLink};
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
 };
@@ -264,13 +266,21 @@ pub fn extract_zip(
 
     let mut index_archive = ZipArchive::new(BufReader::new(File::open(archive_path)?))?;
     let mut file_indices: Vec<usize> = Vec::new();
+    #[cfg(unix)]
+    let mut pending_links: Vec<PendingLink> = Vec::new();
     let mut total_bytes = 0u64;
 
     for i in 0..index_archive.len() {
         cancel.check()?;
         let mut need_decrypt = false;
         let basic = match index_archive.by_index(i) {
-            Ok(e) => Some((e.name()?.into_owned(), e.is_dir(), e.size())),
+            Ok(e) => {
+                #[cfg(unix)]
+                let is_symlink = e.is_symlink();
+                #[cfg(not(unix))]
+                let is_symlink = false;
+                Some((e.name()?.into_owned(), e.is_dir(), e.size(), is_symlink))
+            }
             Err(zip::result::ZipError::UnsupportedArchive(_)) => {
                 need_decrypt = true;
                 None
@@ -278,12 +288,28 @@ pub fn extract_zip(
             Err(e) => return Err(e.into()),
         };
 
-        let (raw_name, is_dir, size) = if need_decrypt {
+        let (raw_name, is_dir, size, is_symlink) = if need_decrypt {
             let pw = password.ok_or(RustyRarError::PasswordRequired)?;
-            let e = index_archive
+            let mut e = index_archive
                 .by_index_decrypt(i, pw.as_bytes())
                 .map_err(map_zip_decrypt_error)?;
-            (e.name()?.into_owned(), e.is_dir(), e.size())
+            let raw_name = e.name()?.into_owned();
+            let is_dir = e.is_dir();
+            let size = e.size();
+            #[cfg(unix)]
+            let is_symlink = e.is_symlink();
+            #[cfg(not(unix))]
+            let is_symlink = false;
+            #[cfg(unix)]
+            if is_symlink {
+                let norm = normalize_archive_entry_path(&raw_name)?;
+                if !norm.is_empty() && matches_selection(&norm, selected) {
+                    let target_str = read_symlink_target(&raw_name, &mut e)?;
+                    pending_links.push(PendingLink::symlink(&raw_name, &target_str)?);
+                }
+                continue;
+            }
+            (raw_name, is_dir, size, is_symlink)
         } else {
             basic.ok_or_else(|| RustyRarError::InvalidInput("missing zip entry metadata".to_owned()))?
         };
@@ -292,6 +318,14 @@ pub fn extract_zip(
         if norm.is_empty() || !matches_selection(&norm, selected) {
             continue;
         }
+        #[cfg(unix)]
+        if is_symlink {
+            let mut e = index_archive.by_index(i)?;
+            let target_str = read_symlink_target(&raw_name, &mut e)?;
+            pending_links.push(PendingLink::symlink(&raw_name, &target_str)?);
+            continue;
+        }
+        let _ = is_symlink;
         let target = sanitize_extract_path(dest_dir, &raw_name)?;
         if is_dir {
             fs::create_dir_all(&target)?;
@@ -307,7 +341,11 @@ pub fn extract_zip(
         }
     }
 
-    tracker.set_totals(file_indices.len() as u64, total_bytes);
+    #[cfg(unix)]
+    let total_count = file_indices.len() as u64 + pending_links.len() as u64;
+    #[cfg(not(unix))]
+    let total_count = file_indices.len() as u64;
+    tracker.set_totals(total_count, total_bytes);
 
     let pool = build_rayon_pool(threads)?;
     let pw_owned = password.map(str::to_owned);
@@ -362,6 +400,9 @@ pub fn extract_zip(
                 Ok(())
             })
     })?;
+
+    #[cfg(unix)]
+    create_links(dest_dir, &pending_links, overwrite, tracker, cancel)?;
 
     tracker.finish();
     let snap = tracker.snapshot();
