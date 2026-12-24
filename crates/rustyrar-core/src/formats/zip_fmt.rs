@@ -107,6 +107,7 @@ pub fn list_zip(path: &Path, password: Option<&str>) -> Result<ArchiveListing, R
 }
 
 enum PreparedZipPayload {
+    Symlink(String),
     InMemory(Vec<u8>),
     StreamFromDisk,
 }
@@ -145,6 +146,15 @@ pub fn create_zip(
             .par_iter()
             .map(|item| {
                 cancel.check()?;
+                if let Some(target) = &item.symlink_target {
+                    return Ok(PreparedZipEntry {
+                        archive_path: item.archive_path.clone(),
+                        disk_path: item.disk_path.clone(),
+                        is_dir: false,
+                        mode: item.mode,
+                        payload: PreparedZipPayload::Symlink(target.clone()),
+                    });
+                }
                 if item.is_dir {
                     return Ok(PreparedZipEntry {
                         archive_path: item.archive_path.clone(),
@@ -207,6 +217,10 @@ pub fn create_zip(
         };
 
         match entry.payload {
+            PreparedZipPayload::Symlink(target) => {
+                writer.add_symlink(&entry.archive_path, target, file_options)?;
+                tracker.inc_files(1);
+            }
             PreparedZipPayload::InMemory(data) => {
                 writer.start_file(&entry.archive_path, entry_options)?;
                 let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);

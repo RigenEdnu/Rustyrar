@@ -95,12 +95,22 @@ pub fn create_7z(
     for item in items {
         cancel.check()?;
         tracker.set_current_file(&item.archive_path);
-        let mut entry = SevenZArchiveEntry::from_path(&item.disk_path, item.archive_path.clone());
-        if item.is_dir {
+        if let Some(target) = &item.symlink_target {
+            let mut entry = SevenZArchiveEntry::new();
+            entry.name = item.archive_path.clone();
+            entry.has_windows_attributes = true;
+            entry.windows_attributes = 0x8000 | (0o120777 << 16);
+            writer
+                .push_archive_entry(entry, Some(target.as_bytes()))
+                .map_err(|e| map_7z_error(e, false))?;
+            tracker.inc_files(1);
+        } else if item.is_dir {
+            let entry = SevenZArchiveEntry::from_path(&item.disk_path, item.archive_path.clone());
             writer
                 .push_archive_entry::<File>(entry, None)
                 .map_err(|e| map_7z_error(e, false))?;
         } else {
+            let mut entry = SevenZArchiveEntry::from_path(&item.disk_path, item.archive_path.clone());
             if let Some(m) = item.mode {
                 entry.has_windows_attributes = true;
                 entry.windows_attributes = 0x8000 | (m << 16);

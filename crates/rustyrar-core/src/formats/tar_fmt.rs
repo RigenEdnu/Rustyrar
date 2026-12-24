@@ -172,7 +172,16 @@ pub fn write_tar_items<W: Write>(
     for item in items {
         cancel.check()?;
         tracker.set_current_file(&item.archive_path);
-        if item.is_dir {
+        if let Some(target) = &item.symlink_target {
+            let meta = fs::symlink_metadata(&item.disk_path)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_metadata(&meta);
+            header.set_entry_type(EntryType::Symlink);
+            header.set_size(0);
+            header.set_cksum();
+            builder.append_link(&mut header, &item.archive_path, target)?;
+            tracker.inc_files(1);
+        } else if item.is_dir {
             builder.append_dir(&item.archive_path, &item.disk_path)?;
         } else {
             let mut file = TrackedReader::new(File::open(&item.disk_path)?, tracker, cancel);
