@@ -1,4 +1,4 @@
-name: Test core and CLI
+name: Test
 
 on:
   push:
@@ -8,7 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  core:
+    name: Core and CLI
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -18,3 +19,43 @@ jobs:
         run: rustc --version && cargo --version
       - name: Test
         run: cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli
+
+  native:
+    name: Native app (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          SUDO_ASKPASS="$__hermes_sudo_dir/a" sudo "${__hermes_sudo_o[@]}" apt-get update
+          SUDO_ASKPASS="$__hermes_sudo_dir/a" sudo "${__hermes_sudo_o[@]}" apt-get install -y pkg-config libbz2-dev libxkbcommon-dev libxkbcommon-x11-0 libgl1-mesa-dri xvfb
+      - name: Build
+        run: |
+          cargo build --release --locked --manifest-path crates/rustyrar-native/Cargo.toml
+          cargo build --release --locked -p rustyrar-cli
+      - name: Test
+        run: cargo test --release --locked --no-fail-fast --manifest-path crates/rustyrar-native/Cargo.toml
+      - name: Test the real app window
+        if: runner.os == 'Linux'
+        run: xvfb-run -a cargo test --release --locked --manifest-path crates/rustyrar-native/Cargo.toml --test linux -- --ignored
+      - name: Collect app
+        run: |
+          mkdir app
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          cp "crates/rustyrar-native/target/release/rustyrar-desktop$ext" "target/release/rustyrar$ext" app/
+      - name: Upload app
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustyrar-${{ runner.os }}
+          path: app
+          if-no-files-found: error
