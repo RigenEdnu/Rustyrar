@@ -1,0 +1,214 @@
+name: Linux CI & Packaging
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install Linux build dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libbz2-dev libxkbcommon-dev libx11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+      - name: Check root workspace formatting
+        run: cargo fmt --all -- --check
+      - name: Test core and CLI
+        run: cargo test --locked -p rustyrar-core -p rustyrar-cli
+      - name: Check native workspace formatting
+        run: cargo fmt --manifest-path crates/rustyrar-native/Cargo.toml -- --check
+      - name: Test native workspace
+        run: cargo test --locked --manifest-path crates/rustyrar-native/Cargo.toml
+
+  test-gui:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install GUI test dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libbz2-dev libxkbcommon-dev libx11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libgl1-mesa-dri xvfb
+      - name: Run Linux GUI round-trip test
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a cargo test --release --locked --manifest-path crates/rustyrar-native/Cargo.toml --test linux -- --ignored
+
+  package:
+    needs: [test, test-gui]
+    runs-on: ubuntu-latest
+    container: almalinux:9
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and packaging dependencies
+        run: dnf install -y gcc gcc-c++ make pkgconf-pkg-config libxkbcommon-devel bzip2-devel libX11-devel libwayland-devel mesa-libEGL-devel mesa-libGL-devel rpm-build desktop-file-utils curl git tar gzip xz
+      - name: Install stable Rust
+        run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+      - name: Build release binaries
+        shell: bash
+        run: |
+          source "$HOME/.cargo/env"
+          cargo build --release --locked -p rustyrar-cli
+          cargo build --release --locked --manifest-path crates/rustyrar-native/Cargo.toml
+      - name: Download and verify pinned AppImage tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/appimage-tools"
+          cd "$RUNNER_TEMP/appimage-tools"
+          curl -fsSL --retry 3 https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o appimagetool-x86_64.AppImage
+          echo 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool-x86_64.AppImage' | sha256sum -c -
+          curl -fsSL --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o runtime-x86_64
+          echo '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime-x86_64' | sha256sum -c -
+          chmod 0755 appimagetool-x86_64.AppImage runtime-x86_64
+      - name: Build RPM, AppImage, and checksums
+        shell: bash
+        env:
+          APPIMAGETOOL_BIN: ${{ runner.temp }}/appimage-tools/appimagetool-x86_64.AppImage
+          APPIMAGE_RUNTIME_BIN: ${{ runner.temp }}/appimage-tools/runtime-x86_64
+        run: |
+          source "$HOME/.cargo/env"
+          APPIMAGE_EXTRACT_AND_RUN=1 packaging/linux/build-packages.sh
+          ldd crates/rustyrar-native/target/release/rustyrar-desktop
+          ldd target/release/rustyrar
+          desktop-file-validate scripts/dev.rustyrar.app.desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustyrar-linux-x86_64
+          path: dist/linux/*
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke-rpm:
+    needs: package
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rustyrar-linux-x86_64
+          path: dist/linux
+      - name: Install RPM and verify CLI round-trips
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist/linux
+          sha256sum -c SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 2
+          dnf install -y ./*.rpm desktop-file-utils
+          rustyrar --help
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          printf 'RustyRAR Linux CI round-trip payload\n' > "$tmp/input.txt"
+          for spec in 'zip:test.zip' '7z:test.7z' 'tar:test.tar' 'tar-gz:test.tar.gz' 'tar-zst:test.tar.zst' 'gz:input.txt.gz' 'zst:input.txt.zst'; do
+            format=${spec%%:*}
+            filename=${spec#*:}
+            archive="$tmp/$filename"
+            rustyrar create --format "$format" "$archive" "$tmp/input.txt"
+            rustyrar list "$archive"
+            rustyrar test "$archive"
+            rustyrar extract "$archive" --output "$tmp/out-$format"
+            test -f "$tmp/out-$format/input.txt"
+          done
+          desktop_file=/usr/share/applications/dev.rustyrar.app.desktop
+          test -x /usr/bin/rustyrar-desktop
+          test -x /usr/bin/rustyrar
+          test -f "$desktop_file"
+          desktop-file-validate "$desktop_file"
+          test -f /usr/share/icons/hicolor/128x128/apps/dev.rustyrar.app.png
+          test -f /usr/share/icons/hicolor/32x32/apps/dev.rustyrar.app.png
+          test -f /usr/share/licenses/rustyrar/LICENSE
+          dnf remove -y rustyrar
+          test ! -e /usr/bin/rustyrar-desktop
+          test ! -e /usr/bin/rustyrar
+          test ! -e "$desktop_file"
+          test ! -e /usr/share/icons/hicolor/128x128/apps/dev.rustyrar.app.png
+          test ! -e /usr/share/icons/hicolor/32x32/apps/dev.rustyrar.app.png
+          test ! -e /usr/share/licenses/rustyrar/LICENSE
+
+  smoke-appimage:
+    needs: package
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: rustyrar-linux-x86_64
+          path: dist/linux
+      - name: Install AppImage runtime dependencies
+        run: dnf install -y bzip2-libs libX11 libXcursor libXinerama libXi libXrandr libwayland-client libxkbcommon libxkbcommon-x11 mesa-libEGL mesa-libGL mesa-dri-drivers xorg-x11-server-Xvfb xorg-x11-xauth xdotool
+      - name: Verify AppImage without FUSE 2
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist/linux
+          sha256sum -c SHA256SUMS.txt
+          ! ldconfig -p | grep -q 'libfuse\.so\.2'
+          extract_run=$(mktemp -d)
+          extract_tree=$(mktemp -d)
+          trap 'rm -rf "$extract_run" "$extract_tree"' EXIT
+          appimage="$PWD/$(printf '%s\n' ./*.AppImage)"
+          chmod 0755 "$appimage"
+          if [ -e /dev/fuse ]; then
+            "$appimage" --cli --help
+          else
+            printf 'Skipping direct AppImage launch: /dev/fuse is unavailable\n'
+          fi
+          (
+            cd "$extract_run"
+            "$appimage" --appimage-extract-and-run --cli --help
+          )
+          ln -s "$appimage" "$extract_run/rustyrar"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$extract_run/rustyrar" --help
+          (
+            cd "$extract_tree"
+            "$appimage" --appimage-extract
+          )
+          ! ldd "$extract_tree/squashfs-root/usr/bin/rustyrar-desktop" | grep -q 'not found'
+          ! ldd "$extract_tree/squashfs-root/usr/bin/rustyrar" | grep -q 'not found'
+          printf 'RustyRAR AppImage CI round-trip payload\n' > "$extract_run/input.txt"
+          (
+            cd "$extract_run"
+            "$appimage" --appimage-extract-and-run --cli create --format zip "$extract_run/test.zip" "$extract_run/input.txt"
+            "$appimage" --appimage-extract-and-run --cli test "$extract_run/test.zip"
+            "$appimage" --appimage-extract-and-run --cli extract "$extract_run/test.zip" --output "$extract_run/out"
+          )
+          test -f "$extract_run/out/input.txt"
+          test -f "$extract_tree/squashfs-root/usr/share/icons/hicolor/32x32/apps/dev.rustyrar.app.png"
+          test -f "$extract_tree/squashfs-root/usr/share/licenses/rustyrar/LICENSE"
+          gui_log="$extract_run/appimage-gui.log"
+          timeout --signal=TERM --kill-after=5s 30s xvfb-run -a -s "-screen 0 1280x1024x24" env LIBGL_ALWAYS_SOFTWARE=1 bash -c '
+            set -euo pipefail
+            "$1" --appimage-extract-and-run >"$2" 2>&1 &
+            app_pid=$!
+            trap '\''kill "$app_pid" 2>/dev/null || true; wait "$app_pid" 2>/dev/null || true'\'' EXIT
+            for attempt in $(seq 1 20); do
+              window=$(xdotool search --onlyvisible --name "^RustyRAR$" 2>/dev/null || true)
+              if [ -n "$window" ]; then
+                printf "AppImage GUI created visible RustyRAR window (window id %s)\\n" "$window"
+                kill "$app_pid"
+                wait "$app_pid" || true
+                trap - EXIT
+                exit 0
+              fi
+              if ! kill -0 "$app_pid" 2>/dev/null; then
+                wait "$app_pid" || true
+                cat "$2"
+                printf "AppImage GUI exited before creating its window\\n" >&2
+                exit 1
+              fi
+              sleep 1
+            done
+            cat "$2"
+            printf "AppImage GUI did not create a visible RustyRAR window within 20 seconds\\n" >&2
+            exit 1
+          ' _ "$appimage" "$gui_log"
+          cat "$gui_log"
+          rm -f "$gui_log"

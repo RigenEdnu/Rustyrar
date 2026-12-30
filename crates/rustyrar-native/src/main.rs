@@ -556,7 +556,7 @@ impl RustyRarApp {
         }
         let out = cmd
             .output()
-            .map_err(|e| format!("Failed to launch Rar.exe: {e}"))?;
+            .map_err(|e| format!("Failed to launch RAR executable: {e}"))?;
         if !out.status.success() {
             let err_txt = String::from_utf8_lossy(&out.stderr);
             let std_txt = String::from_utf8_lossy(&out.stdout);
@@ -566,7 +566,7 @@ impl RustyRarApp {
                 std_txt.trim()
             };
             return Err(format!(
-                "Rar.exe failed (exit {}): {}",
+                "RAR executable failed (exit {}): {}",
                 out.status.code().unwrap_or(-1),
                 detail.lines().last().unwrap_or("unknown error")
             ));
@@ -626,7 +626,7 @@ impl RustyRarApp {
                         level,
                         password.as_deref(),
                     ),
-                    _ => Err("External Rar.exe not configured. Set its path in Settings.".to_owned()),
+                    _ => Err("External RAR executable not configured. Set its path in Settings.".to_owned()),
                 }
             } else {
                 let tracker = Self::make_tracker("create", shared.clone());
@@ -1441,7 +1441,9 @@ impl RustyRarApp {
                             ArchiveFormat::SevenZ,
                             ArchiveFormat::Rar,
                             ArchiveFormat::TarGz,
+                            ArchiveFormat::TarZst,
                             ArchiveFormat::Tar,
+                            ArchiveFormat::Gz,
                             ArchiveFormat::Zst,
                         ] {
                             ui.selectable_value(&mut self.create_format, fmt, fmt.label());
@@ -1454,16 +1456,26 @@ impl RustyRarApp {
                             ui.label(
                                 RichText::new(i18n::trf(
                                     self.language,
-                                    "Using external Rar.exe: {}",
+                                    "Using external RAR executable: {}",
                                     &[self.rar_exe_path.trim()],
                                 ))
                                     .small()
                                     .color(Color32::from_rgb(89, 195, 123)),
                             );
                         } else {
+                            #[cfg(windows)]
+                            let rar_create_hint = i18n::tr(
+                                self.language,
+                                "Creating .rar requires WinRAR's external Rar.exe.",
+                            );
+                            #[cfg(not(windows))]
+                            let rar_create_hint = i18n::tr(
+                                self.language,
+                                "Creating .rar requires an external RAR executable.",
+                            );
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(i18n::tr(self.language, "Creating .rar requires WinRAR's external Rar.exe."))
+                                    RichText::new(rar_create_hint)
                                         .small()
                                         .color(Color32::from_rgb(245, 158, 11)),
                                 );
@@ -1556,18 +1568,35 @@ impl RustyRarApp {
                     });
                     ui.add_space(8.0);
                     ui.separator();
-                    ui.strong(i18n::tr(self.language, "External RAR Encoder (optional, Total Commander style)"));
-                    ui.label(
-                        RichText::new(i18n::tr(self.language, "Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code."))
-                            .small()
-                            .weak(),
+                    #[cfg(windows)]
+                    let rar_encoder_title = i18n::tr(
+                        self.language,
+                        "External RAR Encoder (optional, Total Commander style)",
                     );
+                    #[cfg(not(windows))]
+                    let rar_encoder_title = i18n::tr(self.language, "External RAR Encoder (optional)");
+                    ui.strong(rar_encoder_title);
+                    #[cfg(windows)]
+                    let rar_encoder_description = i18n::tr(
+                        self.language,
+                        "Point to WinRAR's Rar.exe to enable creating .rar archives without bundling proprietary code.",
+                    );
+                    #[cfg(not(windows))]
+                    let rar_encoder_description = i18n::tr(
+                        self.language,
+                        "Select an external RAR executable to create .rar archives without bundling proprietary code.",
+                    );
+                    ui.label(RichText::new(rar_encoder_description).small().weak());
+                    #[cfg(windows)]
+                    let rar_path_hint = r"C:\Program Files\WinRAR\Rar.exe";
+                    #[cfg(not(windows))]
+                    let rar_path_hint = "/usr/bin/rar";
                     ui.horizontal(|ui| {
                         if ui
                             .add(
                                 egui::TextEdit::singleline(&mut self.rar_exe_path)
                                     .desired_width(260.0)
-                                    .hint_text(r"C:\Program Files\WinRAR\Rar.exe"),
+                                    .hint_text(rar_path_hint),
                             )
                             .changed()
                         {
@@ -1585,11 +1614,11 @@ impl RustyRarApp {
                                 Self::save_rar_exe_path(&self.rar_exe_path);
                                 self.toast = Some(i18n::trf(
                                     self.language,
-                                    "Found Rar.exe: {}",
+                                    "Found external RAR executable: {}",
                                     &[&self.rar_exe_path],
                                 ));
                             } else {
-                                self.last_error = Some(i18n::tr(self.language, "Rar.exe not found in default WinRAR paths or PATH.").to_owned());
+                                self.last_error = Some(i18n::tr(self.language, "External RAR executable not found in default locations or PATH.").to_owned());
                             }
                         }
                     });
@@ -1597,7 +1626,7 @@ impl RustyRarApp {
                         && std::path::Path::new(self.rar_exe_path.trim()).is_file();
                     ui.label(
                         RichText::new(if rar_ok {
-                            i18n::tr(self.language, "Status: Rar.exe found — creating .rar archives is enabled.")
+                            i18n::tr(self.language, "Status: External RAR executable found — creating .rar archives is enabled.")
                         } else {
                             i18n::tr(self.language, "Status: Not configured (extracting .rar still works built-in).")
                         })

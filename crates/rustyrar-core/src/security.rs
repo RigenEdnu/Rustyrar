@@ -119,35 +119,33 @@ pub fn verify_contained_path(
     fs::create_dir_all(dest_root)?;
     let canon_root = fs::canonicalize(dest_root)?;
 
-    // Walk up until we find the deepest existing ancestor of `target`, and verify it sits inside `canon_root`.
+    // Inspect every ancestor with lstat semantics so broken symlinks are rejected too.
     let mut probe = target.to_path_buf();
-    while !probe.exists() {
+    loop {
+        if let Ok(meta) = fs::symlink_metadata(&probe) {
+            if probe != dest_root && meta.file_type().is_symlink() {
+                return Err(RustyRarError::UnsafePath {
+                    entry: raw_entry_path.to_owned(),
+                    reason: "destination path contains a symbolic link".to_owned(),
+                });
+            }
+            let canon_existing = fs::canonicalize(&probe)?;
+            if !canon_existing.starts_with(&canon_root) {
+                return Err(RustyRarError::UnsafePath {
+                    entry: raw_entry_path.to_owned(),
+                    reason: format!(
+                        "resolved ancestor '{}' escapes target root '{}'",
+                        canon_existing.display(),
+                        canon_root.display()
+                    ),
+                });
+            }
+            if probe == dest_root {
+                break;
+            }
+        }
         if !probe.pop() {
             break;
-        }
-    }
-
-    if probe.exists() {
-        let canon_existing = fs::canonicalize(&probe)?;
-        if !canon_existing.starts_with(&canon_root) {
-            return Err(RustyRarError::UnsafePath {
-                entry: raw_entry_path.to_owned(),
-                reason: format!(
-                    "resolved ancestor '{}' escapes target root '{}'",
-                    canon_existing.display(),
-                    canon_root.display()
-                ),
-            });
-        }
-    }
-
-    // Also forbid overwriting an existing symlink at the exact destination path.
-    if let Ok(meta) = fs::symlink_metadata(target) {
-        if meta.file_type().is_symlink() {
-            return Err(RustyRarError::UnsafePath {
-                entry: raw_entry_path.to_owned(),
-                reason: "destination path is a symbolic link".to_owned(),
-            });
         }
     }
 
@@ -219,5 +217,67 @@ mod tests {
 
         let win_sep = sanitize_extract_path(dir.path(), "docs\\readme.md").unwrap();
         assert!(win_sep.ends_with(Path::new("docs").join("readme.md")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_valid_symlink_parent_escaping_root() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        let outside = tmp.path().join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("link")).unwrap();
+
+        let err = verify_contained_path(&root, &root.join("link/file.txt"), "link/file.txt")
+            .unwrap_err();
+        assert!(matches!(err, RustyRarError::UnsafePath { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_broken_intermediate_symlink_parent_escaping_root() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        symlink("/outside/not-created", root.join("broken")).unwrap();
+
+        let err = verify_contained_path(
+            &root,
+            &root.join("broken/file.txt"),
+            "broken/file.txt",
+        )
+        .unwrap_err();
+        assert!(matches!(err, RustyRarError::UnsafePath { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_broken_symlink_at_exact_leaf_target() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("broken-leaf");
+        symlink("/outside/not-created", &target).unwrap();
+
+        let err = verify_contained_path(&root, &target, "broken-leaf").unwrap_err();
+        assert!(matches!(err, RustyRarError::UnsafePath { .. }));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_normal_non_symlink_nested_path_with_missing_parents() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("new-parent/nested/file.txt");
+
+        verify_contained_path(&root, &target, "new-parent/nested/file.txt").unwrap();
     }
 }

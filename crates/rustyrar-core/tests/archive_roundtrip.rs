@@ -296,6 +296,175 @@ fn cooperative_cancel_aborts_cleanly() {
     assert!(matches!(res, Err(RustyRarError::Cancelled)));
 }
 
+fn large_cancel_fixture(tmp: &TempDir) -> std::path::PathBuf {
+    let input = tmp.path().join("large.bin");
+    let mut file = fs::File::create(&input).unwrap();
+    let mut state = 0x1234_5678_u32;
+    let mut chunk = vec![0u8; 1024 * 1024];
+    for _ in 0..64 {
+        for byte in &mut chunk {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            *byte = state as u8;
+        }
+        file.write_all(&chunk).unwrap();
+    }
+    input
+}
+
+fn assert_midstream_cancel_finishes(
+    cancel: CancelToken,
+    cancelled_rx: std::sync::mpsc::Receiver<()>,
+    run: impl FnOnce(CancelToken, std::sync::mpsc::Sender<Result<(), String>>) + Send + 'static,
+) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let worker_cancel = cancel.clone();
+    std::thread::spawn(move || run(worker_cancel, tx));
+
+    // Wait until the progress callback actually triggers cancellation before
+    // starting the 2-second abort deadline.
+    match cancelled_rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            cancel.cancel();
+            panic!("operation did not trigger mid-file cancellation within 30 seconds")
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+            Ok(Ok(())) => panic!("operation finished successfully before cancellation was triggered"),
+            Ok(Err(message)) => panic!("operation stopped before cancellation was triggered: {message}"),
+            Err(err) => panic!("cancellation signal dropped and worker did not report result: {err}"),
+        },
+    }
+
+    match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+        Ok(Ok(())) => assert!(cancel.is_cancelled()),
+        Ok(Err(message)) => panic!("operation returned unexpected result: {message}"),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            cancel.cancel();
+            panic!("operation did not finish within 2 seconds after cancellation")
+        }
+        Err(err) => panic!("operation worker stopped without a result: {err}"),
+    }
+}
+
+fn midstream_cancel_tracker(
+    operation: &str,
+    cancel: &CancelToken,
+) -> (ProgressTracker, std::sync::mpsc::Receiver<()>) {
+    let (cancelled_tx, cancelled_rx) = std::sync::mpsc::sync_channel(1);
+    let callback_cancel = cancel.clone();
+    let tracker = ProgressTracker::new(operation, 1, 64 * 1024 * 1024, move |event| {
+        if event.bytes_done >= 1024 * 1024 && !callback_cancel.is_cancelled() {
+            callback_cancel.cancel();
+            let _ = cancelled_tx.try_send(());
+        }
+    });
+    (tracker, cancelled_rx)
+}
+
+#[test]
+fn cancelling_mid_file_during_zip_creation_finishes_promptly() {
+    let tmp = TempDir::new().unwrap();
+    let input = large_cancel_fixture(&tmp);
+    let output = tmp.path().join("cancel.zip");
+    let cancel = CancelToken::new();
+    let (tracker, cancelled_rx) = midstream_cancel_tracker("create", &cancel);
+
+    assert_midstream_cancel_finishes(cancel, cancelled_rx, move |worker_cancel, tx| {
+        let result = create_archive(
+            &CreateOptions {
+                inputs: vec![input],
+                output_path: output,
+                format: ArchiveFormat::Zip,
+                level: CompressionLevel::Store,
+                password: None,
+                threads: 0,
+            },
+            &tracker,
+            &worker_cancel,
+        );
+        let result = match result {
+            Err(RustyRarError::Cancelled) => Ok(()),
+            other => Err(format!("expected Cancelled, got {other:?}")),
+        };
+        let _ = tx.send(result);
+    });
+}
+
+#[test]
+fn cancelling_mid_file_during_tar_gz_creation_finishes_promptly() {
+    let tmp = TempDir::new().unwrap();
+    let input = large_cancel_fixture(&tmp);
+    let output = tmp.path().join("cancel.tar.gz");
+    let cancel = CancelToken::new();
+    let (tracker, cancelled_rx) = midstream_cancel_tracker("create", &cancel);
+
+    assert_midstream_cancel_finishes(cancel, cancelled_rx, move |worker_cancel, tx| {
+        let result = create_archive(
+            &CreateOptions {
+                inputs: vec![input],
+                output_path: output,
+                format: ArchiveFormat::TarGz,
+                level: CompressionLevel::Normal,
+                password: None,
+                threads: 0,
+            },
+            &tracker,
+            &worker_cancel,
+        );
+        let result = match result {
+            Err(RustyRarError::Cancelled) => Ok(()),
+            other => Err(format!("expected Cancelled, got {other:?}")),
+        };
+        let _ = tx.send(result);
+    });
+}
+
+#[test]
+fn cancelling_mid_file_during_tar_gz_extraction_finishes_promptly() {
+    let tmp = TempDir::new().unwrap();
+    let input = large_cancel_fixture(&tmp);
+    let archive = tmp.path().join("large.tar.gz");
+    create_archive(
+        &CreateOptions {
+            inputs: vec![input],
+            output_path: archive.clone(),
+            format: ArchiveFormat::TarGz,
+            level: CompressionLevel::Store,
+            password: None,
+            threads: 0,
+        },
+        &ProgressTracker::noop("create fixture"),
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    let cancel = CancelToken::new();
+    let (tracker, cancelled_rx) = midstream_cancel_tracker("extract", &cancel);
+    let output = tmp.path().join("extracted");
+
+    assert_midstream_cancel_finishes(cancel, cancelled_rx, move |worker_cancel, tx| {
+        let result = extract_archive(
+            &ExtractOptions {
+                archive_path: archive,
+                target: ExtractTarget::Custom(output),
+                password: None,
+                selected_entries: vec![],
+                overwrite: true,
+            },
+            1,
+            &tracker,
+            &worker_cancel,
+        );
+        let result = match result {
+            Err(RustyRarError::Cancelled) => Ok(()),
+            other => Err(format!("expected Cancelled, got {other:?}")),
+        };
+        let _ = tx.send(result);
+    });
+}
+
 #[test]
 fn pause_resume_and_eta_snapshot_work() {
     let cancel = CancelToken::new();

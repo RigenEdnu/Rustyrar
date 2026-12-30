@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+APPDIR=${APPDIR:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+
+if [ "${1-}" = "--cli" ]; then
+    shift
+    exec "$APPDIR/usr/bin/rustyrar" "$@"
+fi
+
+if [ "$(basename -- "${ARGV0:-$0}")" = "rustyrar" ]; then
+    exec "$APPDIR/usr/bin/rustyrar" "$@"
+fi
+
+exec "$APPDIR/usr/bin/rustyrar-desktop" "$@"

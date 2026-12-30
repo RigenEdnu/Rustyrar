@@ -249,7 +249,7 @@ impl<R: Read> Read for TrackedReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         self.cancel
             .wait_if_paused()
-            .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, "operation cancelled"))?;
+            .map_err(|_| io::Error::other("operation cancelled"))?;
         let n = self.inner.read(buf)?;
         if n > 0 {
             self.tracker.inc_bytes(n as u64);
@@ -283,7 +283,7 @@ impl<W: Write> Write for TrackedWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.cancel
             .wait_if_paused()
-            .map_err(|_| io::Error::new(io::ErrorKind::Interrupted, "operation cancelled"))?;
+            .map_err(|_| io::Error::other("operation cancelled"))?;
         let n = self.inner.write(buf)?;
         if n > 0 {
             self.tracker.inc_bytes(n as u64);

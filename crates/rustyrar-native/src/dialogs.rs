@@ -129,7 +129,7 @@ pub fn open_archive_dialog(lang: Language) -> Option<PathBuf> {
         .set_title(tr(lang, "Open Archive — RustyRAR"))
         .add_filter(
             tr(lang, "Archives"),
-            &["zip", "rar", "7z", "tar", "gz", "tgz", "zst"],
+            &["zip", "rar", "7z", "tar", "gz", "tgz", "zst", "zstd", "tzst"],
         )
         .add_filter(tr(lang, "All files"), &["*"])
         .pick_file()
@@ -162,7 +162,7 @@ pub fn save_archive_dialog(lang: Language, default_name: &str, ext: &str) -> Opt
 #[cfg(target_os = "linux")]
 pub fn pick_rar_exe_dialog(lang: Language) -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .set_title(tr(lang, "Select WinRAR Rar.exe"))
+        .set_title(tr(lang, "Select RAR executable"))
         .pick_file()
 }
 
