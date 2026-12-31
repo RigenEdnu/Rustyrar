@@ -58,7 +58,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install build and packaging dependencies
-        run: dnf install -y gcc gcc-c++ make pkgconf-pkg-config libxkbcommon-devel bzip2-devel libX11-devel libwayland-devel mesa-libEGL-devel mesa-libGL-devel rpm-build desktop-file-utils curl git tar gzip xz
+        run: dnf install -y gcc gcc-c++ make pkgconf-pkg-config libxkbcommon-devel bzip2-devel libX11-devel wayland-devel mesa-libEGL-devel mesa-libGL-devel rpm-build desktop-file-utils curl git tar gzip xz
       - name: Install stable Rust
         run: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
       - name: Build release binaries
