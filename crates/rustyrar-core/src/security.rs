@@ -11,7 +11,10 @@ use crate::RustyRarError;
 /// - Rejects Windows reserved device names (`CON`, `NUL`, `COM1`, etc.).
 /// - Ensures every existing parent directory along the resolved path does not escape
 ///   `dest_root` via symlinks/junctions.
-pub fn sanitize_extract_path(dest_root: &Path, raw_entry_path: &str) -> Result<PathBuf, RustyRarError> {
+pub fn sanitize_extract_path(
+    dest_root: &Path,
+    raw_entry_path: &str,
+) -> Result<PathBuf, RustyRarError> {
     let rel = normalize_archive_entry_path(raw_entry_path)?;
     if rel.is_empty() {
         return Err(RustyRarError::UnsafePath {
@@ -231,8 +234,8 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         symlink(&outside, root.join("link")).unwrap();
 
-        let err = verify_contained_path(&root, &root.join("link/file.txt"), "link/file.txt")
-            .unwrap_err();
+        let err =
+            verify_contained_path(&root, &root.join("link/file.txt"), "link/file.txt").unwrap_err();
         assert!(matches!(err, RustyRarError::UnsafePath { .. }));
     }
 
@@ -246,12 +249,8 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         symlink("/outside/not-created", root.join("broken")).unwrap();
 
-        let err = verify_contained_path(
-            &root,
-            &root.join("broken/file.txt"),
-            "broken/file.txt",
-        )
-        .unwrap_err();
+        let err = verify_contained_path(&root, &root.join("broken/file.txt"), "broken/file.txt")
+            .unwrap_err();
         assert!(matches!(err, RustyRarError::UnsafePath { .. }));
     }
 

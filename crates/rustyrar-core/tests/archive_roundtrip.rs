@@ -10,7 +10,11 @@ use tempfile::TempDir;
 fn seed_sample_tree(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let sub = root.join("project").join("src");
     fs::create_dir_all(&sub).unwrap();
-    fs::write(sub.join("main.rs"), "fn main() {\n    println!(\"hello rustyrar\");\n}\n").unwrap();
+    fs::write(
+        sub.join("main.rs"),
+        "fn main() {\n    println!(\"hello rustyrar\");\n}\n",
+    )
+    .unwrap();
     fs::write(
         root.join("project").join("config.json"),
         "{\"name\":\"rustyrar\",\"threads\":4}\n",
@@ -75,7 +79,8 @@ fn zip_roundtrip_and_preview() {
     assert_eq!(ex_summary.files_processed, 3);
     assert!(out_dir.join("project/src/main.rs").exists());
 
-    let test_res = test_archive(&archive_path, None, &ProgressTracker::noop("test"), &cancel).unwrap();
+    let test_res =
+        test_archive(&archive_path, None, &ProgressTracker::noop("test"), &cancel).unwrap();
     assert!(test_res.ok);
     assert_eq!(test_res.files_tested, 3);
 }
@@ -330,11 +335,19 @@ fn assert_midstream_cancel_finishes(
             cancel.cancel();
             panic!("operation did not trigger mid-file cancellation within 30 seconds")
         }
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => match rx.recv_timeout(std::time::Duration::from_secs(2)) {
-            Ok(Ok(())) => panic!("operation finished successfully before cancellation was triggered"),
-            Ok(Err(message)) => panic!("operation stopped before cancellation was triggered: {message}"),
-            Err(err) => panic!("cancellation signal dropped and worker did not report result: {err}"),
-        },
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            match rx.recv_timeout(std::time::Duration::from_secs(2)) {
+                Ok(Ok(())) => {
+                    panic!("operation finished successfully before cancellation was triggered")
+                }
+                Ok(Err(message)) => {
+                    panic!("operation stopped before cancellation was triggered: {message}")
+                }
+                Err(err) => {
+                    panic!("cancellation signal dropped and worker did not report result: {err}")
+                }
+            }
+        }
     }
 
     match rx.recv_timeout(std::time::Duration::from_secs(2)) {
