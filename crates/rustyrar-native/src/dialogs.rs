@@ -13,11 +13,17 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// with letters such as ş, ğ, ı or é are not damaged.
 #[cfg(windows)]
 fn run_ps(script: &str) -> Option<String> {
-    let full = format!(
-        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); {script}"
-    );
+    let full =
+        format!("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); {script}");
     let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-STA", "-Command", &full])
+        .args([
+            "-NoProfile",
+            "-WindowStyle",
+            "Hidden",
+            "-STA",
+            "-Command",
+            &full,
+        ])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
         .ok()?;
@@ -129,7 +135,9 @@ pub fn open_archive_dialog(lang: Language) -> Option<PathBuf> {
         .set_title(tr(lang, "Open Archive — RustyRAR"))
         .add_filter(
             tr(lang, "Archives"),
-            &["zip", "rar", "7z", "tar", "gz", "tgz", "zst"],
+            &[
+                "zip", "rar", "7z", "tar", "gz", "tgz", "zst", "zstd", "tzst",
+            ],
         )
         .add_filter(tr(lang, "All files"), &["*"])
         .pick_file()
@@ -162,17 +170,27 @@ pub fn save_archive_dialog(lang: Language, default_name: &str, ext: &str) -> Opt
 #[cfg(target_os = "linux")]
 pub fn pick_rar_exe_dialog(lang: Language) -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .set_title(tr(lang, "Select WinRAR Rar.exe"))
+        .set_title(tr(lang, "Select RAR executable"))
         .pick_file()
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn open_archive_dialog(_lang: Language) -> Option<PathBuf> { None }
+pub fn open_archive_dialog(_lang: Language) -> Option<PathBuf> {
+    None
+}
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn pick_files_dialog(_lang: Language) -> Vec<PathBuf> { Vec::new() }
+pub fn pick_files_dialog(_lang: Language) -> Vec<PathBuf> {
+    Vec::new()
+}
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn pick_folder_dialog(_lang: Language, _title_key: &str) -> Option<PathBuf> { None }
+pub fn pick_folder_dialog(_lang: Language, _title_key: &str) -> Option<PathBuf> {
+    None
+}
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn save_archive_dialog(_lang: Language, _default_name: &str, _ext: &str) -> Option<PathBuf> { None }
+pub fn save_archive_dialog(_lang: Language, _default_name: &str, _ext: &str) -> Option<PathBuf> {
+    None
+}
 #[cfg(not(any(windows, target_os = "linux")))]
-pub fn pick_rar_exe_dialog(_lang: Language) -> Option<PathBuf> { None }
+pub fn pick_rar_exe_dialog(_lang: Language) -> Option<PathBuf> {
+    None
+}
