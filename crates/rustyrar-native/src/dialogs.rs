@@ -7,7 +7,7 @@ pub fn open_archive_dialog(lang: Language) -> Option<PathBuf> {
         .set_title(tr(lang, "Open Archive — RustyRAR"))
         .add_filter(
             tr(lang, "Archives"),
-            &["zip", "rar", "7z", "tar", "gz", "tgz", "zst", "001", "r00"],
+            &["zip", "rar", "7z", "tar", "gz", "tgz", "zst", "zstd", "tzst", "001", "r00"],
         )
         .add_filter(tr(lang, "All files"), &["*"])
         .pick_file()

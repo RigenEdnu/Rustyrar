@@ -116,6 +116,35 @@ an OpenGL driver and xdg-desktop-portal with a file chooser backend (e.g.
 xdg-desktop-portal-kde on Plasma). Windows Explorer integration and the Windows
 installer updater are unavailable on Linux.
 
+### RPM and AppImage packages
+
+The Linux GitHub Actions workflow builds x86_64 RPM and AppImage artifacts
+against AlmaLinux 9 (glibc 2.34 baseline). Download the artifacts from a
+successful **Linux CI & Packaging** workflow run. RPM users can install with
+`sudo dnf install ./rustyrar-<version>-1.x86_64.rpm`.
+
+For AppImage, verify checksums, mark the file executable, then launch it:
+
+```sh
+sha256sum -c SHA256SUMS.txt
+chmod +x ./RustyRAR-<version>-x86_64.AppImage
+./RustyRAR-<version>-x86_64.AppImage
+```
+
+The AppImage bundles a static Type 2 runtime and does not require system
+`libfuse.so.2`. If user-space mounting is restricted, run it with
+`--appimage-extract-and-run`. OpenGL and `xdg-desktop-portal` with a file
+chooser backend remain runtime prerequisites.
+
+The workflow also publishes `rustyrar` CLI binary alongside the desktop app in
+both packages. Use the AppImage CLI with `--cli`, for example:
+
+```sh
+./RustyRAR-<version>-x86_64.AppImage --cli --help
+```
+
+To build binaries from source, use the commands below.
+
 ```sh
 cargo build --release --locked --manifest-path crates/rustyrar-native/Cargo.toml
 cargo build --release --locked -p rustyrar-cli
