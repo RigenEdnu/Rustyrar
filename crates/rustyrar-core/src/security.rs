@@ -119,12 +119,11 @@ pub fn normalize_archive_entry_path(raw: &str) -> Result<String, RustyRarError> 
     Ok(clean_parts.join("/"))
 }
 
-/// Verify that `target` does not escape `dest_root` through an existing symlink/junction.
+/// Verify that `target` does not pass through a symlink/junction inside `dest_root`.
 ///
 /// The caller already rejects `..`, drive letters and absolute paths, so only a link
-/// inside `dest_root` can lead out. A link check on each path part is cheap; a full path
-/// resolution is not, so it runs only when a link is really found. This keeps a many-file
-/// extraction fast.
+/// inside `dest_root` can lead out. A symlinked `dest_root` itself is allowed because
+/// the user explicitly chose that destination directory.
 pub fn verify_contained_path(
     dest_root: &Path,
     target: &Path,
@@ -135,9 +134,9 @@ pub fn verify_contained_path(
     #[cfg(windows)]
     use std::os::windows::fs::MetadataExt;
 
-    // A reparse point (symlink or junction) anywhere on the path can redirect
+    // A reparse point (symlink or junction) anywhere inside dest_root can redirect
     // outside dest_root, so treat both like a link. This keeps the fast path for
-    // normal files while closing the junction escape on Windows.
+    // normal files while closing both junction and broken-symlink escapes.
     fn is_reparse_point(meta: &fs::Metadata) -> bool {
         #[cfg(windows)]
         {
@@ -151,10 +150,7 @@ pub fn verify_contained_path(
         }
     }
 
-    let root_is_link = fs::symlink_metadata(dest_root)
-        .map(|m| is_reparse_point(&m))
-        .unwrap_or(false);
-    let mut link_on_path = root_is_link;
+    let mut link_on_path = false;
 
     let mut probe = dest_root.to_path_buf();
     if let Ok(rest) = target.strip_prefix(dest_root) {
@@ -173,7 +169,7 @@ pub fn verify_contained_path(
         }
     }
 
-    // Reject any symlink/reparse point on the path (including broken ones) before resolving.
+    // Reject any symlink/reparse point inside dest_root (including broken ones).
     if link_on_path {
         return Err(RustyRarError::UnsafePath {
             entry: raw_entry_path.to_owned(),
@@ -355,5 +351,20 @@ mod tests {
         let target = root.join("new-parent/nested/file.txt");
 
         verify_contained_path(&root, &target, "new-parent/nested/file.txt").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_symlinked_dest_root_without_inner_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().unwrap();
+        let real_root = tmp.path().join("real-root");
+        let link_root = tmp.path().join("link-root");
+        fs::create_dir_all(&real_root).unwrap();
+        symlink(&real_root, &link_root).unwrap();
+        let target = link_root.join("nested/file.txt");
+
+        verify_contained_path(&link_root, &target, "nested/file.txt").unwrap();
     }
 }

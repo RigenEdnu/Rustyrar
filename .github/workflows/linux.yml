@@ -14,9 +14,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Linux build dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libbz2-dev libxkbcommon-dev libx11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
@@ -28,7 +26,7 @@ jobs:
   test-gui:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - name: Install GUI test dependencies
         run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libbz2-dev libxkbcommon-dev libxkbcommon-x11-0 libx11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev libgl1-mesa-dri xvfb
@@ -42,7 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     container: almalinux:9
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install build and packaging dependencies
         run: dnf install -y --allowerasing gcc gcc-c++ make pkgconf-pkg-config libxkbcommon-devel bzip2-devel libX11-devel wayland-devel mesa-libEGL-devel mesa-libGL-devel rpm-build desktop-file-utils curl git tar gzip xz
       - name: Install stable Rust

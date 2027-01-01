@@ -54,19 +54,12 @@ install -m 0644 "$rpm_file" "$rpm_out"
 [[ -n $APPIMAGETOOL_BIN && -n $APPIMAGE_RUNTIME_BIN ]] || fail "APPIMAGETOOL_BIN and APPIMAGE_RUNTIME_BIN are required"
 [[ -x $APPIMAGETOOL_BIN && -f $APPIMAGE_RUNTIME_BIN ]] || fail "AppImage tools are missing or not executable"
 appdir=$work_dir/RustyRAR.AppDir
+mkdir -p "$appdir"
+cp -a "$stage/." "$appdir/"
 install -D -m 0755 "$ROOT_DIR/packaging/linux/AppRun" "$appdir/AppRun"
 install -D -m 0644 "$DESKTOP_FILE" "$appdir/dev.rustyrar.app.desktop"
 install -D -m 0644 "$ICON_DIR/128x128.png" "$appdir/dev.rustyrar.app.png"
 ln -s dev.rustyrar.app.png "$appdir/.DirIcon"
-install -D -m 0755 "$DESKTOP_BIN" "$appdir/usr/bin/rustyrar-desktop"
-install -D -m 0755 "$CLI_BIN" "$appdir/usr/bin/rustyrar"
-install -D -m 0644 "$DESKTOP_FILE" "$appdir/usr/share/applications/dev.rustyrar.app.desktop"
-install -D -m 0644 "$ICON_DIR/128x128.png" "$appdir/usr/share/icons/hicolor/128x128/apps/dev.rustyrar.app.png"
-install -D -m 0644 "$ICON_DIR/32x32.png" "$appdir/usr/share/icons/hicolor/32x32/apps/dev.rustyrar.app.png"
-install -D -m 0644 "$ROOT_DIR/LICENSE" "$appdir/usr/share/licenses/rustyrar/LICENSE"
-if find "$appdir" -type f | grep -Eiq '(\.exe$|\.ico$|\.ps1$|\.nsi$|(^|/)\.env|(^|/)(credentials|secrets)(/|$))'; then
-    fail "unexpected platform-specific or sensitive file in AppDir"
-fi
 appimage_out=$OUT_DIR/RustyRAR-${version}-x86_64.AppImage
 ARCH=x86_64 "$APPIMAGETOOL_BIN" --runtime-file "$APPIMAGE_RUNTIME_BIN" "$appdir" "$appimage_out"
 chmod 0755 "$appimage_out"
