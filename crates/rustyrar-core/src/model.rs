@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
 
 /// Supported archive and single-stream compression formats.
@@ -234,6 +234,33 @@ pub struct CreateOptions {
     /// Optional max size in bytes per split volume (`.001`, `.002`, ...). `None` creates a single file.
     #[serde(default)]
     pub volume_size: Option<u64>,
+    /// Whether to replace an archive that is there. Without it, a taken name is the error
+    /// `AlreadyExists`, whether it was taken before or is by the time the archive is ready.
+    #[serde(default = "yes", deserialize_with = "yes_if_null")]
+    pub overwrite: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn yes_if_null<'de, D: Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Option::deserialize(value)?.unwrap_or(true))
+}
+
+impl Default for CreateOptions {
+    fn default() -> Self {
+        Self {
+            inputs: Vec::new(),
+            output_path: PathBuf::new(),
+            format: ArchiveFormat::Zip,
+            level: CompressionLevel::default(),
+            password: None,
+            threads: 0,
+            volume_size: None,
+            overwrite: true,
+        }
+    }
 }
 
 /// Options for extracting an archive.
@@ -251,6 +278,14 @@ pub struct ExtractOptions {
     pub name_encoding: NameEncoding,
 }
 
+/// An entry that was skipped or altered, when it was extracted or packed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedEntry {
+    pub path: String,
+    pub reason: String,
+}
+
 /// Result summary after an extraction or creation operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -263,6 +298,9 @@ pub struct OperationSummary {
     pub average_speed_mb_s: f64,
     #[serde(default = "default_volume_count")]
     pub volume_count: usize,
+    /// Entries that were skipped or altered.
+    #[serde(default)]
+    pub skipped: Vec<SkippedEntry>,
     /// Extracted files that could not get the Mark of the Web of the archive.
     #[serde(default)]
     pub unmarked_files: u64,

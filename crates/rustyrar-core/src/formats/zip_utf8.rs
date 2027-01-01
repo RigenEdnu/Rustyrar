@@ -101,6 +101,7 @@ pub fn save_zip_with_utf8_names(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: 1,
+        skipped: Vec::new(),
         unmarked_files: tracker.unmarked_files(),
     })
 }

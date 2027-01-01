@@ -1,15 +1,19 @@
 use rustyrar_core::{
     ArchiveFormat, CancelToken, CompressionLevel, CreateOptions, ExtractOptions, ExtractTarget,
-    NameEncoding, PreviewContent, ProgressTracker, RustyRarError, VolumeKind, archive_folder_stem,
-    add_entries_to_archive, create_archive, extract_archive, list_archive, list_archive_with,
-    preview_entry, preview_entry_with, resolve_volume_set, save_with_utf8_names, test_archive,
-
+    MIN_EVENT_GAP, NameEncoding, PreviewContent, ProgressTracker, RustyRarError, VolumeKind,
+    add_entries_to_archive, archive_folder_stem, create_archive, extract_archive, list_archive,
+    list_archive_with, preview_entry, preview_entry_with, resolve_volume_set, save_with_utf8_names,
+    test_archive,
 };
 use std::fs;
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 use tempfile::TempDir;
+
+/// Longer than the time without progress events that every tracker keeps between two of them.
+const GAP: Duration = MIN_EVENT_GAP.saturating_mul(2);
 
 fn seed_sample_tree(root: &std::path::Path) -> Vec<std::path::PathBuf> {
     let sub = root.join("project").join("src");
@@ -43,6 +47,7 @@ fn zip_roundtrip_and_preview() {
             password: None,
             threads: 4,
             volume_size: None,
+            overwrite: true,
         },
         &tracker,
         &cancel,
@@ -101,6 +106,7 @@ fn add_entries_appends_files_to_existing_zip() {
             password: None,
             threads: 4,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &CancelToken::new(),
@@ -163,6 +169,7 @@ fn zip_aes256_password_protection() {
             password: Some("hunter2-aes256".to_owned()),
             threads: 2,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -225,6 +232,7 @@ fn sevenz_encrypted_and_targz_and_zst_roundtrips() {
             password: Some("7z-secret".to_owned()),
             threads: 0,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -259,6 +267,7 @@ fn sevenz_encrypted_and_targz_and_zst_roundtrips() {
             password: None,
             threads: 0,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -294,6 +303,7 @@ fn sevenz_encrypted_and_targz_and_zst_roundtrips() {
             password: None,
             threads: 2,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -486,6 +496,7 @@ fn cooperative_cancel_aborts_cleanly() {
             password: None,
             threads: 2,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -516,8 +527,8 @@ fn cancel_while_running_is_reported_as_cancelled() {
                 trigger.cancel();
             }
         });
-        // Progress is reported at most every 60 ms, counted from the creation of the tracker.
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        // Progress is reported at most once in `MIN_EVENT_GAP`, counted from the creation of the tracker.
+        std::thread::sleep(GAP);
         let res = create_archive(
             &CreateOptions {
                 inputs: vec![input.clone()],
@@ -527,6 +538,7 @@ fn cancel_while_running_is_reported_as_cancelled() {
                 password: None,
                 threads: 2,
                 volume_size: None,
+                overwrite: true,
             },
             &tracker,
             &cancel,
@@ -561,6 +573,7 @@ fn existing_archive_is_replaced_only_when_the_new_one_is_complete() {
             password: None,
             threads: 2,
             volume_size: None,
+            overwrite: true,
         };
 
         let cancel = CancelToken::new();
@@ -570,8 +583,8 @@ fn existing_archive_is_replaced_only_when_the_new_one_is_complete() {
                 trigger.cancel();
             }
         });
-        // Progress is reported at most every 60 ms, counted from the creation of the tracker.
-        std::thread::sleep(std::time::Duration::from_millis(80));
+        // Progress is reported at most once in `MIN_EVENT_GAP`, counted from the creation of the tracker.
+        std::thread::sleep(GAP);
         let res = create_archive(&opts, &tracker, &cancel);
         assert!(
             matches!(res, Err(RustyRarError::Cancelled)),
@@ -622,6 +635,7 @@ fn archive_inside_its_own_input_folder_is_not_added_to_itself() {
                     password: None,
                     threads: 2,
                     volume_size: None,
+                    overwrite: true,
                 },
                 &ProgressTracker::noop("create"),
                 &CancelToken::new(),
@@ -669,6 +683,7 @@ fn split_archive_keeps_an_input_file_with_its_base_name() {
                 password: None,
                 threads: 2,
                 volume_size: Some(4096),
+                overwrite: true,
             },
             &ProgressTracker::noop("create"),
             &CancelToken::new(),
@@ -708,6 +723,7 @@ fn replacing_an_archive_keeps_its_mode_and_symlink() {
             password: None,
             threads: 2,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &CancelToken::new(),
@@ -739,6 +755,7 @@ fn new_archive_is_created_through_a_dangling_symlink() {
             password: None,
             threads: 2,
             volume_size: None,
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &CancelToken::new(),
@@ -776,6 +793,7 @@ fn extraction_cancel_leaves_no_partial_files() {
                 password: None,
                 threads: 1,
                 volume_size: None,
+                overwrite: true,
             },
             &ProgressTracker::noop("create"),
             &cancel,
@@ -789,19 +807,18 @@ fn extraction_cancel_leaves_no_partial_files() {
         let trigger = cancel2.clone();
         let bytes_at_cancel = Arc::new(AtomicU64::new(0));
         let fired = bytes_at_cancel.clone();
-        // Progress is reported at most every 60 ms. Sleeping longer than that before the start,
+        // Progress callbacks are throttled. Sleeping longer than that before the start,
         // and again in the callback before any byte is written, makes the first write report
         // progress however fast the machine is.
-        let gap = std::time::Duration::from_millis(80);
         let tracker = ProgressTracker::new("extract", 0, 0, move |ev| {
             if ev.bytes_done == 0 {
-                std::thread::sleep(gap);
+                std::thread::sleep(GAP);
             } else if ev.files_done == 0 {
                 fired.store(ev.bytes_done, Ordering::SeqCst);
                 trigger.cancel();
             }
         });
-        std::thread::sleep(gap);
+        std::thread::sleep(GAP);
 
         let res = extract_archive(
             &ExtractOptions {
@@ -885,6 +902,7 @@ fn multivolume_zip_7z_and_tarzst_roundtrips() {
             password: Some("split-zip-pw".to_owned()),
             threads: 2,
             volume_size: Some(16 * 1024),
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -943,6 +961,7 @@ fn multivolume_zip_7z_and_tarzst_roundtrips() {
             password: Some("split-7z-pw".to_owned()),
             threads: 0,
             volume_size: Some(16 * 1024),
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -983,6 +1002,7 @@ fn multivolume_zip_7z_and_tarzst_roundtrips() {
             password: None,
             threads: 2,
             volume_size: Some(16 * 1024),
+            overwrite: true,
         },
         &ProgressTracker::noop("create"),
         &cancel,
@@ -1071,6 +1091,7 @@ fn sevenz_compression_level_is_applied() {
                 password: None,
                 threads: 0,
                 volume_size: None,
+                overwrite: true,
             },
             &ProgressTracker::noop("create"),
             &cancel,
@@ -1152,6 +1173,7 @@ fn extracted_files_keep_the_mark_of_the_web() {
                 password: None,
                 threads: 1,
                 volume_size: None,
+                overwrite: true,
             },
             &tracker,
             &CancelToken::new(),

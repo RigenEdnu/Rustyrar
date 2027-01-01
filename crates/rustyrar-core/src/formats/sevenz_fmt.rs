@@ -8,8 +8,8 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 
 use crate::formats::{
-    build_listing_from_volumes, collect_input_items, format_unix_timestamp, from_windows_time,
-    make_entry, matches_selection, unix_seconds,
+    InputFile, Inputs, build_listing_from_volumes, collect_input_items,
+    format_unix_timestamp, from_windows_time, make_entry, matches_selection, unix_seconds,
 };
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent, TestSummary,
@@ -63,23 +63,37 @@ pub fn list_7z(path: &Path, password: Option<&str>) -> Result<ArchiveListing, Ru
     build_listing_from_volumes(&vol_set, ArchiveFormat::SevenZ, entries)
 }
 
+/// The first symbolic link in the archive. Its content is only the path that it leads to.
+pub(crate) fn first_link(path: &Path) -> Result<Option<String>, RustyRarError> {
+    let reader = ArchiveReader::new(File::open(path)?, Password::empty())
+        .map_err(|e| map_7z_error(e, false))?;
+    // With this bit, the upper half is the Unix mode.
+    let is_link = |entry: &&Entry| {
+        let attributes = entry.windows_attributes();
+        attributes & 0x8000 != 0 && (attributes >> 16) & 0o170_000 == 0o120_000
+    };
+    Ok(reader.archive().files.iter().find(is_link).map(|entry| entry.name().to_owned()))
+}
+
 pub fn create_7z(
     inputs: &[std::path::PathBuf],
     output_path: &Path,
     level: CompressionLevel,
     password: Option<&str>,
     volume_size: Option<u64>,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
 
-    let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
+    let Inputs { items, total_bytes, mut skipped } =
+        collect_input_items(inputs, output_path, volume_size.is_some())?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
     tracker.set_totals(file_count, total_bytes);
 
-    let sink = ArchiveSink::create(output_path, volume_size)?;
-    let mut writer = ArchiveWriter::new(sink).map_err(|e| map_7z_error(e, false))?;
+    let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
+    let mut writer = ArchiveWriter::new(sink).map_err(writing_error)?;
     let base_method: EncoderConfiguration = Lzma2Options::from_level(level.sevenz_level()).into();
 
     if let Some(pw) = password {
@@ -96,20 +110,18 @@ pub fn create_7z(
         tracker.set_current_file(&item.archive_path);
         let entry = Entry::from_path(&item.disk_path, item.archive_path.clone());
         if item.is_dir {
-            writer
-                .push_archive_entry::<File>(entry, None)
-                .map_err(|e| map_7z_error(e, false))?;
+            writer.push_archive_entry::<File>(entry, None).map_err(writing_error)?;
         } else {
-            let f = TrackedReader::new(File::open(&item.disk_path)?, tracker, cancel);
-            writer
-                .push_archive_entry(entry, Some(f))
-                .map_err(|e| map_7z_error(e, false))?;
+            let mut input = InputFile::open(&item.disk_path)?;
+            let data = TrackedReader::new(&mut input, tracker, cancel);
+            writer.push_archive_entry(entry, Some(data)).map_err(writing_error)?;
+            input.report_changes(&item.archive_path, &mut skipped)?;
             tracker.inc_files(1);
         }
     }
 
     let sink = writer.finish()?;
-    let (final_path, volume_count) = sink.commit()?;
+    let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
     tracker.finish();
     let snap = tracker.snapshot();
     Ok(OperationSummary {
@@ -120,8 +132,16 @@ pub fn create_7z(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        skipped,
         unmarked_files: 0,
     })
+}
+
+fn writing_error(err: LibError) -> RustyRarError {
+    match err {
+        LibError::Io(e, _) => RustyRarError::Io(e),
+        err => RustyRarError::SevenZ(err.to_string()),
+    }
 }
 
 pub fn extract_7z(
@@ -227,6 +247,7 @@ pub fn extract_7z(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        skipped: Vec::new(),
         unmarked_files: 0,
     })
 }

@@ -13,14 +13,15 @@ use thiserror::Error;
 pub use detect::{archive_folder_stem, detect_by_extension, detect_format};
 pub use model::{
     ArchiveEntry, ArchiveFormat, ArchiveListing, CompressionLevel, CreateOptions, ExtractOptions,
-    ExtractTarget, NameEncoding, OperationSummary, PreviewContent, TestSummary,
+    ExtractTarget, NameEncoding, OperationSummary, PreviewContent, SkippedEntry,
+    TestSummary,
 };
 pub use ops::{
     add_entries_to_archive, create_archive, extract_archive, list_archive, list_archive_with,
     preview_entry, preview_entry_with, resolve_extract_destination, save_with_utf8_names,
     test_archive, zip_bomb_ratio,
 };
-pub use progress::{CancelToken, ProgressEvent, ProgressTracker};
+pub use progress::{CancelToken, MIN_EVENT_GAP, ProgressEvent, ProgressTracker};
 pub use security::{
     has_hidden_direction, normalize_archive_entry_path, sanitize_extract_path, visible_name,
 };
@@ -29,6 +30,9 @@ pub use volume::{
     format_volume_size, parse_volume_size, resolve_volume_set, strip_split_output_suffix,
     strip_volume_suffix,
 };
+
+/// The name of every thread that this crate starts.
+pub const THREAD_NAME: &str = "rustyrar";
 
 #[derive(Debug, Error)]
 pub enum RustyRarError {

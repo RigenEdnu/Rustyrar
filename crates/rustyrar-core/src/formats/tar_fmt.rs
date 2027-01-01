@@ -1,18 +1,18 @@
 use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
 use tar::{Archive, Builder, EntryType};
 
 use crate::formats::{
-    build_listing_from_volumes, collect_input_items, format_unix_timestamp, make_entry,
-    matches_selection,
+    InputFile, InputItem, Inputs, build_listing_from_volumes, collect_input_items,
+    format_unix_timestamp, input_error, make_entry, matches_selection,
 };
 use crate::model::{
     ArchiveEntry, ArchiveFormat, ArchiveListing, CompressionLevel, OperationSummary, PreviewContent,
-    TestSummary,
+    SkippedEntry, TestSummary,
 };
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedReader, TrackedWriter};
@@ -95,6 +95,7 @@ pub fn create_tar_or_gz(
     format: ArchiveFormat,
     level: CompressionLevel,
     volume_size: Option<u64>,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
@@ -102,24 +103,33 @@ pub fn create_tar_or_gz(
 
     match format {
         ArchiveFormat::Gz => {
-            if inputs.len() != 1 || !inputs[0].is_file() {
-                return Err(RustyRarError::InvalidInput(
+            let one_file = || {
+                RustyRarError::InvalidInput(
                     "single-stream .gz requires exactly one input file (use .tar.gz for folders or multiple files)"
                         .to_owned(),
-                ));
+                )
+            };
+            let [src] = inputs else {
+                return Err(one_file());
+            };
+            if fs::metadata(src).map_err(|e| input_error(src, e))?.is_dir() {
+                return Err(one_file());
             }
-            let src = &inputs[0];
-            let total = fs::metadata(src)?.len();
+            let mut input = InputFile::open(src)?;
+            let total = input.size();
+            let name = src.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let mut skipped = Vec::new();
             tracker.set_totals(1, total);
-            tracker.set_current_file(src.file_name().unwrap_or_default().to_string_lossy());
+            tracker.set_current_file(&name);
 
-            let sink = ArchiveSink::create(output_path, volume_size)?;
+            let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
             let mut encoder = GzEncoder::new(sink, Compression::new(level.gzip_level()));
-            let mut reader = TrackedReader::new(BufReader::new(File::open(src)?), tracker, cancel);
+            let mut reader = TrackedReader::new(BufReader::new(&mut input), tracker, cancel);
             io::copy(&mut reader, &mut encoder)?;
-            let sink = encoder.finish()?;
-            let (final_path, volume_count) = sink.commit()?;
+            input.report_changes(&name, &mut skipped)?;
             tracker.inc_files(1);
+            let sink = encoder.finish()?;
+            let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
             tracker.finish();
 
             let snap = tracker.snapshot();
@@ -131,27 +141,29 @@ pub fn create_tar_or_gz(
                 elapsed_ms: snap.elapsed_ms,
                 average_speed_mb_s: snap.speed_mb_s,
                 volume_count,
+                skipped,
                 unmarked_files: 0,
             })
         }
         ArchiveFormat::Tar | ArchiveFormat::TarGz => {
-            let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
+            let Inputs { items, total_bytes, mut skipped } =
+                collect_input_items(inputs, output_path, volume_size.is_some())?;
             let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
             tracker.set_totals(file_count, total_bytes);
 
-            let sink = ArchiveSink::create(output_path, volume_size)?;
+            let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
             let (final_path, volume_count) = if format == ArchiveFormat::TarGz {
                 let encoder = GzEncoder::new(sink, Compression::new(level.gzip_level()));
                 let mut builder = Builder::new(encoder);
-                write_tar_items(&mut builder, &items, tracker, cancel)?;
+                write_tar_items(&mut builder, &items, &mut skipped, tracker, cancel)?;
                 let encoder = builder.into_inner()?;
                 let sink = encoder.finish()?;
-                sink.commit()?
+                sink.commit(cancel, &mut skipped)?
             } else {
                 let mut builder = Builder::new(sink);
-                write_tar_items(&mut builder, &items, tracker, cancel)?;
+                write_tar_items(&mut builder, &items, &mut skipped, tracker, cancel)?;
                 let sink = builder.into_inner()?;
-                sink.commit()?
+                sink.commit(cancel, &mut skipped)?
             };
 
             tracker.finish();
@@ -164,6 +176,7 @@ pub fn create_tar_or_gz(
                 elapsed_ms: snap.elapsed_ms,
                 average_speed_mb_s: snap.speed_mb_s,
                 volume_count,
+                skipped,
                 unmarked_files: 0,
             })
         }
@@ -173,23 +186,27 @@ pub fn create_tar_or_gz(
 
 pub fn write_tar_items<W: Write>(
     builder: &mut Builder<W>,
-    items: &[crate::formats::InputItem],
+    items: &[InputItem],
+    skipped: &mut Vec<SkippedEntry>,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<(), RustyRarError> {
     for item in items {
         cancel.check()?;
         tracker.set_current_file(&item.archive_path);
+        let path = item.disk_path.as_path();
         if item.is_dir {
-            builder.append_dir(&item.archive_path, &item.disk_path)?;
+            builder
+                .append_dir(&item.archive_path, path)
+                .map_err(|e| input_error(path, e))?;
         } else {
-            let mut file = TrackedReader::new(File::open(&item.disk_path)?, tracker, cancel);
-            let meta = fs::metadata(&item.disk_path)?;
+            let mut input = InputFile::open(path)?;
             let mut header = tar::Header::new_gnu();
-            header.set_metadata(&meta);
-            header.set_size(meta.len());
-            header.set_cksum();
-            builder.append_data(&mut header, &item.archive_path, &mut file)?;
+            header.set_metadata(&input.metadata()?);
+            header.set_size(input.size());
+            let mut data = TrackedReader::new(&mut input, tracker, cancel);
+            builder.append_data(&mut header, &item.archive_path, &mut data)?;
+            input.report_changes(&item.archive_path, skipped)?;
             tracker.inc_files(1);
         }
     }
@@ -243,6 +260,7 @@ pub fn extract_tar(
                 elapsed_ms: snap.elapsed_ms,
                 average_speed_mb_s: snap.speed_mb_s,
                 volume_count: vol_count,
+                skipped: Vec::new(),
                 unmarked_files: 0,
             })
         }
@@ -357,6 +375,7 @@ fn extract_tar_stream<R: Read>(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count,
+        skipped: Vec::new(),
         unmarked_files: 0,
     })
 }

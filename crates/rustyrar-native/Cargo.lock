@@ -2698,6 +2698,7 @@ dependencies = [
  "crc32fast",
  "encoding_rs",
  "flate2",
+ "libc",
  "rayon",
  "serde",
  "sevenz-rust2",

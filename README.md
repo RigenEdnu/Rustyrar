@@ -77,6 +77,12 @@ Right-click any archive in Windows Explorer and choose **Extract Here**, **Extra
 
 <sub>*RAR creation uses a proprietary format; RustyRAR cannot create .rar files and uses the bundled UnRAR library (C/C++) to extract them. Use `.7z` or `.zip` when creating archives.</sub>
 
+## Files That Can Be Left
+
+RustyRAR writes a new archive beside its final place and moves it there when it is complete. After an error or a cancel the unfinished file is removed. If RustyRAR or the computer stops in the middle, a hidden file with a name like **`.rustyrar-….tmp`** can stay in the folder of the archive. Its size can be that of the whole archive, and RustyRAR never removes it later.
+
+Look inside before you delete such a file. It can hold the only copy of an older archive of yours that was being replaced.
+
 ## Desktop vs CLI
 
 Both executables share the same Rust engine (`rustyrar-core`):

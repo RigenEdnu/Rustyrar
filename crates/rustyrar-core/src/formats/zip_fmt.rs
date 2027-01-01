@@ -3,23 +3,25 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use zip::write::SimpleFileOptions;
 use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::formats::zip_names::{EntryNames, decode_entry_names, is_dir_name};
 use crate::formats::{
-    build_listing_from_volumes, collect_input_items, make_entry, matches_selection,
+    InputFile, InputItem, Inputs, build_listing_from_volumes, collect_input_items,
+    make_entry, matches_selection,
 };
 use crate::model::{
     ArchiveFormat, ArchiveListing, CompressionLevel, NameEncoding, OperationSummary, PreviewContent,
-    TestSummary,
+    SkippedEntry, TestSummary,
 };
 use crate::preview::{build_preview, max_preview_bytes_for_entry};
 use crate::progress::{CancelToken, ProgressTracker, TrackedWriter};
 use crate::security::{normalize_archive_entry_path, sanitize_extract_path};
 use crate::volume::{ArchiveSink, MultiVolumeReader, resolve_volume_set};
 use crate::zone_mark::ZoneMark;
-use crate::RustyRarError;
+use crate::{RustyRarError, THREAD_NAME};
 
 pub fn list_zip(
     path: &Path,
@@ -138,19 +140,20 @@ pub fn list_zip(
     Ok(listing)
 }
 
-enum PreparedZipPayload {
-    InMemory(Vec<u8>),
-    StreamFromDisk,
-}
-
-struct PreparedZipEntry {
-    archive_path: String,
-    disk_path: std::path::PathBuf,
-    is_dir: bool,
-    payload: PreparedZipPayload,
-}
-
 /// Create a `.zip` (or split `.zip.001`..) archive with Rayon parallel file loading + optional AES-256 encryption.
+/// The first symbolic link in the archive. Its content is only the path that it leads to.
+pub(crate) fn first_link(path: &Path) -> Result<Option<String>, RustyRarError> {
+    let mut archive = ZipArchive::new(BufReader::new(File::open(path)?))?;
+    let names = decode_entry_names(&archive, NameEncoding::Auto)?.names;
+    for (i, name) in names.into_iter().enumerate() {
+        let entry = archive.by_index_raw(i)?;
+        if entry.unix_mode().is_some_and(|mode| mode & 0o170_000 == 0o120_000) {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
 pub fn create_zip(
     inputs: &[std::path::PathBuf],
     output_path: &Path,
@@ -158,53 +161,51 @@ pub fn create_zip(
     password: Option<&str>,
     threads: usize,
     volume_size: Option<u64>,
+    overwrite: bool,
     tracker: &ProgressTracker,
     cancel: &CancelToken,
 ) -> Result<OperationSummary, RustyRarError> {
     cancel.check()?;
 
-    let (items, total_bytes) = collect_input_items(inputs, output_path, volume_size)?;
+    let Inputs { items, total_bytes, mut skipped } = collect_input_items(inputs, output_path, volume_size.is_some())?;
     let file_count = items.iter().filter(|i| !i.is_dir).count() as u64;
     tracker.set_totals(file_count, total_bytes);
 
-    let pool = build_rayon_pool(threads)?;
-    const PARALLEL_READ_CAP: u64 = 16 * 1024 * 1024;
-    let prepared: Vec<PreparedZipEntry> = pool.install(|| {
-        items
-            .par_iter()
-            .map(|item| {
-                cancel.check()?;
-                if item.is_dir {
-                    return Ok(PreparedZipEntry {
-                        archive_path: item.archive_path.clone(),
-                        disk_path: item.disk_path.clone(),
-                        is_dir: true,
-                        payload: PreparedZipPayload::StreamFromDisk,
-                    });
-                }
-                if item.size <= PARALLEL_READ_CAP {
-                    let data = fs::read(&item.disk_path)?;
-                    Ok(PreparedZipEntry {
-                        archive_path: item.archive_path.clone(),
-                        disk_path: item.disk_path.clone(),
-                        is_dir: false,
-                        payload: PreparedZipPayload::InMemory(data),
-                    })
-                } else {
-                    Ok(PreparedZipEntry {
-                        archive_path: item.archive_path.clone(),
-                        disk_path: item.disk_path.clone(),
-                        is_dir: false,
-                        payload: PreparedZipPayload::StreamFromDisk,
-                    })
-                }
-            })
-            .collect::<Result<Vec<_>, RustyRarError>>()
-    })?;
-
-    let sink = ArchiveSink::create(output_path, volume_size)?;
+    let sink = ArchiveSink::create(output_path, volume_size, overwrite)?;
     let mut writer = ZipWriter::new(sink);
+    write_items(&mut writer, &items, level, password, threads, tracker, cancel, &mut skipped)?;
 
+    let sink = writer.finish()?;
+    let (final_path, volume_count) = sink.commit(cancel, &mut skipped)?;
+    tracker.finish();
+    let snap = tracker.snapshot();
+
+    Ok(OperationSummary {
+        output_path: final_path,
+        format: ArchiveFormat::Zip,
+        files_processed: snap.files_done,
+        bytes_processed: snap.bytes_done,
+        elapsed_ms: snap.elapsed_ms,
+        average_speed_mb_s: snap.speed_mb_s,
+        volume_count,
+        skipped,
+        unmarked_files: 0,
+    })
+}
+
+/// Compress the items and write their entries.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn write_items(
+    writer: &mut ZipWriter<ArchiveSink>,
+    items: &[InputItem],
+    level: CompressionLevel,
+    password: Option<&str>,
+    threads: usize,
+    tracker: &ProgressTracker,
+    cancel: &CancelToken,
+    skipped: &mut Vec<SkippedEntry>,
+) -> Result<(), RustyRarError> {
+    let pool = build_rayon_pool(threads)?;
     let base_options = if level == CompressionLevel::Store {
         SimpleFileOptions::default().compression_method(CompressionMethod::Stored)
     } else {
@@ -219,58 +220,99 @@ pub fn create_zip(
         base_options
     };
 
-    for entry in prepared {
+    // The small files are read by several threads, a batch at a time.
+    let mut batch = Vec::new().into_iter();
+    for (index, item) in items.iter().enumerate() {
+        let read = match batch.next() {
+            Some(read) => read,
+            None => {
+                let rest = &items[index..];
+                let now = &rest[..batch_len(rest)];
+                batch = pool.install(|| read_small_files(now, MAX_IN_MEMORY, cancel))?.into_iter();
+                batch.next().flatten()
+            }
+        };
         cancel.check()?;
-        tracker.set_current_file(&entry.archive_path);
-        if entry.is_dir {
-            writer.add_directory(&entry.archive_path, SimpleFileOptions::default())?;
+        tracker.set_current_file(&item.archive_path);
+        if item.is_dir {
+            writer.add_directory(&item.archive_path, SimpleFileOptions::default())?;
             continue;
         }
-
-        match entry.payload {
-            PreparedZipPayload::InMemory(data) => {
-                writer.start_file(&entry.archive_path, file_options)?;
-                let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);
-                tw.write_all(&data)?;
-                tracker.inc_files(1);
-            }
-            PreparedZipPayload::StreamFromDisk => {
-                let opts = if fs::metadata(&entry.disk_path)?.len() > u32::MAX as u64 {
-                    file_options.large_file(true)
-                } else {
-                    file_options
-                };
-                writer.start_file(&entry.archive_path, opts)?;
-                let mut f = BufReader::with_capacity(1024 * 1024, File::open(&entry.disk_path)?);
-                let mut tw = TrackedWriter::new(&mut writer, tracker, cancel);
-                let mut buf = vec![0u8; 1024 * 1024];
-                loop {
-                    let n = f.read(&mut buf)?;
-                    if n == 0 {
-                        break;
-                    }
-                    tw.write_all(&buf[..n])?;
+        if let Some(SmallFile { data, changed }) = read {
+            writer.start_file(&item.archive_path, file_options)?;
+            let mut tw = TrackedWriter::new(&mut *writer, tracker, cancel);
+            tw.write_all(&data)?;
+            skipped.extend(changed);
+        } else {
+            let mut input = InputFile::open(&item.disk_path)?;
+            let options = file_options.large_file(input.size() > u32::MAX.into());
+            writer.start_file(&item.archive_path, options)?;
+            let mut tw = TrackedWriter::new(&mut *writer, tracker, cancel);
+            let mut buf = vec![0u8; 1024 * 1024];
+            loop {
+                let n = input.read(&mut buf)?;
+                if n == 0 {
+                    break;
                 }
-                tracker.inc_files(1);
+                tw.write_all(&buf[..n])?;
             }
+            input.report_changes(&item.archive_path, skipped)?;
         }
+        tracker.inc_files(1);
     }
+    Ok(())
+}
 
-    let sink = writer.finish()?;
-    let (final_path, volume_count) = sink.commit()?;
-    tracker.finish();
-    let snap = tracker.snapshot();
+/// A file up to this size is read before it is written, so that several can be read at once.
+const SMALL_FILE: u64 = 16 << 20;
+/// How much content of small files is in memory at the same time.
+const MAX_IN_MEMORY: u64 = 128 << 20;
 
-    Ok(OperationSummary {
-        output_path: final_path,
-        format: ArchiveFormat::Zip,
-        files_processed: snap.files_done,
-        bytes_processed: snap.bytes_done,
-        elapsed_ms: snap.elapsed_ms,
-        average_speed_mb_s: snap.speed_mb_s,
-        volume_count,
-        unmarked_files: 0,
-    })
+/// A file that was read completely.
+struct SmallFile {
+    data: Vec<u8>,
+    /// The report if it was written to meanwhile.
+    changed: Vec<SkippedEntry>,
+}
+
+/// How many of these items are a batch: as many as fit in memory by their size, and at least one.
+fn batch_len(items: &[InputItem]) -> usize {
+    let mut size = 0;
+    let fits = |item: &&InputItem| {
+        if item.size <= SMALL_FILE {
+            size += item.size;
+        }
+        size <= MAX_IN_MEMORY
+    };
+    items.iter().take_while(fits).count()
+}
+
+/// Read the small files of a batch. `None` for everything else, and for a file that has grown so much
+/// since it was found that more than `limit` bytes would be in memory. Those are read while the
+/// archive is written.
+fn read_small_files(
+    batch: &[InputItem],
+    limit: u64,
+    cancel: &CancelToken,
+) -> Result<Vec<Option<SmallFile>>, RustyRarError> {
+    let used = AtomicU64::new(0);
+    let read = |item: &InputItem| {
+        cancel.check()?;
+        if item.is_dir || item.size > SMALL_FILE {
+            return Ok(None);
+        }
+        let mut input = InputFile::open(&item.disk_path)?;
+        let size = input.size();
+        if size > SMALL_FILE || used.fetch_add(size, Ordering::Relaxed) + size > limit {
+            return Ok(None);
+        }
+        let mut data = Vec::with_capacity(size as usize);
+        input.read_to_end(&mut data)?;
+        let mut changed = Vec::new();
+        input.report_changes(&item.archive_path, &mut changed)?;
+        Ok(Some(SmallFile { data, changed }))
+    };
+    batch.par_iter().map(read).collect()
 }
 
 /// Extract a `.zip` (or split `.zip.001`..) archive in parallel using Rayon worker-local `ZipArchive` handles,
@@ -425,6 +467,7 @@ pub fn extract_zip(
         elapsed_ms: snap.elapsed_ms,
         average_speed_mb_s: snap.speed_mb_s,
         volume_count: vol_set.volume_count(),
+        skipped: Vec::new(),
         unmarked_files: 0,
     })
 }
@@ -552,11 +595,57 @@ fn format_zip_time(dt: Option<zip::DateTime>) -> Option<String> {
 }
 
 pub fn build_rayon_pool(threads: usize) -> Result<rayon::ThreadPool, RustyRarError> {
-    let mut builder = rayon::ThreadPoolBuilder::new();
+    // All threads of this crate have the same name.
+    let mut builder = rayon::ThreadPoolBuilder::new().thread_name(|_| THREAD_NAME.to_owned());
     if threads > 0 {
         builder = builder.num_threads(threads);
     }
     builder
         .build()
         .map_err(|e| RustyRarError::Other(format!("failed to initialize worker pool: {e}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(folder: &Path, name: &str, size: u64) -> InputItem {
+        InputItem {
+            disk_path: folder.join(name),
+            archive_path: name.to_owned(),
+            is_dir: false,
+            size,
+        }
+    }
+
+    #[test]
+    fn a_batch_has_what_fits_in_memory() {
+        let items = |sizes: &[u64]| -> Vec<InputItem> {
+            sizes.iter().map(|size| item(Path::new("d"), "a", *size)).collect()
+        };
+        let count = |sizes: &[u64]| batch_len(&items(sizes));
+        assert_eq!(count(&[0; 1000]), 1000);
+        assert_eq!(count(&[SMALL_FILE; 20]), (MAX_IN_MEMORY / SMALL_FILE) as usize);
+        // Large files are not read before they are written.
+        assert_eq!(count(&[u64::MAX, 1, SMALL_FILE + 1]), 3);
+        let mut many = vec![SMALL_FILE; 8];
+        many.push(1);
+        assert_eq!(count(&many), 8);
+    }
+
+    /// Files that have grown since they were found do not take more memory.
+    #[test]
+    fn files_that_have_grown_are_read_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        let batch: Vec<InputItem> = (0..10).map(|i| item(tmp.path(), &i.to_string(), 1)).collect();
+        for item in &batch {
+            std::fs::write(&item.disk_path, [7; 1000]).unwrap();
+        }
+        let read = read_small_files(&batch, 4500, &CancelToken::new()).unwrap();
+        assert_eq!(read.iter().flatten().map(|file| file.data.len()).sum::<usize>(), 4000);
+        assert_eq!(read.len(), 10);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        assert!(matches!(read_small_files(&batch, 4500, &cancel), Err(RustyRarError::Cancelled)));
+    }
 }

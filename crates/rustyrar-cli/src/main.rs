@@ -1,7 +1,10 @@
+mod interrupt;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use rustyrar_core::{
     ArchiveFormat, ArchiveListing, CancelToken, CompressionLevel, CreateOptions, ExtractOptions,
-    ExtractTarget, NameEncoding, ProgressTracker, create_archive, detect_by_extension,
+    ExtractTarget, NameEncoding, ProgressTracker, RustyRarError, SkippedEntry,
+    create_archive, detect_by_extension,
     extract_archive, has_hidden_direction, list_archive_with, parse_volume_size,
     preview_entry_with, save_with_utf8_names, test_archive, visible_name, zip_bomb_ratio,
 };
@@ -189,15 +192,23 @@ enum Commands {
     },
 }
 
+/// As shells give it for a program that Ctrl-C has ended.
+const CANCELLED: u8 = 130;
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let cancel = CancelToken::new();
+    // A preview and a list cannot be cancelled, and they write nothing.
+    if !matches!(cli.command, Commands::Preview { .. } | Commands::List { .. }) {
+        interrupt::cancel_on_signal(&cancel);
+    }
 
     match run(cli, &cancel) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("\nrustyrar error: {err}");
-            ExitCode::FAILURE
+            let is_cancelled = matches!(err.downcast_ref(), Some(RustyRarError::Cancelled));
+            if is_cancelled { ExitCode::from(CANCELLED) } else { ExitCode::FAILURE }
         }
     }
 }
@@ -269,9 +280,11 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
                 password,
                 threads,
                 volume_size,
+                overwrite: true,
             };
             let summary = create_archive(&opts, &tracker, cancel)?;
             eprintln!();
+            print_skipped(&summary.skipped);
             let vol_note = if summary.volume_count > 1 {
                 format!(" [{} volumes]", summary.volume_count)
             } else {
@@ -405,6 +418,13 @@ fn run(cli: Cli, cancel: &CancelToken) -> Result<(), Box<dyn std::error::Error>>
         }
     };
     Ok(())
+}
+
+/// What was skipped or altered is no failure, but the user has to know.
+fn print_skipped(skipped: &[SkippedEntry]) {
+    for entry in skipped {
+        eprintln!("note: {}: {}", visible_name(&entry.path), entry.reason);
+    }
 }
 
 /// Names with hidden direction marks can show a false file type.

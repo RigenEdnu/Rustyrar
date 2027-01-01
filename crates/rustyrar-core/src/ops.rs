@@ -7,7 +7,7 @@ use crate::model::{
     NameEncoding, OperationSummary, PreviewContent, TestSummary,
 };
 use crate::progress::{CancelToken, ProgressTracker};
-use crate::volume::resolve_volume_set;
+use crate::volume::{check_free, check_replaceable, resolve_volume_set};
 use crate::zone_mark::ZoneMark;
 use crate::RustyRarError;
 
@@ -47,7 +47,6 @@ pub fn zip_bomb_ratio(listing: &ArchiveListing) -> Option<u64> {
         None
     }
 }
-
 
 /// Resolve the effective output directory for `ExtractTarget`.
 pub fn resolve_extract_destination(archive_path: &Path, target: &ExtractTarget) -> PathBuf {
@@ -170,6 +169,14 @@ pub fn create_archive(
         )));
     }
 
+    // Before minutes of work. This is checked again when the archive is ready.
+    let is_split = opts.volume_size.is_some();
+    if !opts.overwrite {
+        check_free(&opts.output_path, is_split)?;
+    } else if is_split {
+        check_replaceable(&opts.output_path)?;
+    }
+
     let result = match opts.format {
         ArchiveFormat::Zip => zip_fmt::create_zip(
             &opts.inputs,
@@ -178,6 +185,7 @@ pub fn create_archive(
             pw,
             opts.threads,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -187,6 +195,7 @@ pub fn create_archive(
             opts.level,
             pw,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -196,6 +205,7 @@ pub fn create_archive(
             opts.format,
             opts.level,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -206,6 +216,7 @@ pub fn create_archive(
             opts.level,
             opts.threads,
             opts.volume_size,
+            opts.overwrite,
             tracker,
             cancel,
         ),
@@ -243,6 +254,9 @@ pub fn save_with_utf8_names(
 /// are accepted. The archive is rebuilt into a temporary file (existing entries are extracted to
 /// a staging dir, then re-compressed together with the new inputs) and swapped over the original
 /// only on success; on any error or cancellation the original is left untouched.
+///
+/// An archive with links is an error, as they would not come back as links. So is one that cannot be
+/// unpacked completely, such as with two names that are the same on this disk.
 pub fn add_entries_to_archive(
     archive_path: &Path,
     inputs: &[PathBuf],
@@ -271,6 +285,16 @@ pub fn add_entries_to_archive(
         ));
     }
 
+    let link = match format {
+        ArchiveFormat::Zip => zip_fmt::first_link(archive_path)?,
+        _ => sevenz_fmt::first_link(archive_path)?,
+    };
+    if let Some(name) = link {
+        return Err(RustyRarError::UnsupportedFormat(format!(
+            "cannot add entries to an archive with links, such as '{name}'"
+        )));
+    }
+
     let staging = tempfile::Builder::new()
         .prefix("rustyrar-add-")
         .tempdir()
@@ -280,15 +304,23 @@ pub fn add_entries_to_archive(
         target: ExtractTarget::Custom(staging.path().to_path_buf()),
         password: None,
         selected_entries: Vec::new(),
-        overwrite: true,
+        overwrite: false,
         name_encoding: NameEncoding::Utf8,
     };
     extract_archive(
         &extract_opts,
         0,
         &ProgressTracker::noop("add-stage"),
-        &CancelToken::new(),
-    )?;
+        cancel,
+    )
+    .map_err(|e| without_folder(e, staging.path()))?;
+    // Several threads unpack a ZIP, and of two files with the same name only one can arrive.
+    if count_files(staging.path())? < listing.entries.iter().filter(|e| !e.is_dir).count() {
+        return Err(RustyRarError::InvalidInput(
+            "cannot add entries to this archive: some of its files have the same name on this disk"
+                .to_owned(),
+        ));
+    }
 
     let mut rebuild_inputs: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(staging.path())? {
@@ -314,6 +346,7 @@ pub fn add_entries_to_archive(
             None,
             0,
             None,
+            true,
             tracker,
             cancel,
         ),
@@ -323,6 +356,7 @@ pub fn add_entries_to_archive(
             level,
             None,
             None,
+            true,
             tracker,
             cancel,
         ),
@@ -342,13 +376,36 @@ pub fn add_entries_to_archive(
                 elapsed_ms: summary.elapsed_ms,
                 average_speed_mb_s: summary.average_speed_mb_s,
                 volume_count: 1,
+                skipped: summary.skipped,
                 unmarked_files: 0,
             })
         }
         Err(err) => {
             let _ = std::fs::remove_file(&tmp_out);
-            Err(err)
+            Err(without_folder(err, staging.path()))
         }
+    }
+}
+
+fn count_files(folder: &Path) -> Result<usize, RustyRarError> {
+    let mut count = 0;
+    for entry in walkdir::WalkDir::new(folder) {
+        let entry = entry.map_err(|e| RustyRarError::Io(e.into()))?;
+        count += usize::from(!entry.file_type().is_dir());
+    }
+    Ok(count)
+}
+
+/// Names files as they are in the archive, and not in the temporary folder that they were unpacked to.
+fn without_folder(error: RustyRarError, folder: &Path) -> RustyRarError {
+    let folder = format!("{}{}", folder.display(), std::path::MAIN_SEPARATOR);
+    let shorten = |text: String| text.replace(&folder, "");
+    match error {
+        RustyRarError::InvalidInput(text) => RustyRarError::InvalidInput(shorten(text)),
+        RustyRarError::Io(e) if e.to_string().contains(&folder) => {
+            std::io::Error::new(e.kind(), shorten(e.to_string())).into()
+        }
+        error => error,
     }
 }
 

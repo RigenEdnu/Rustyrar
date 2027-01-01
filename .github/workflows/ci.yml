@@ -44,7 +44,12 @@ jobs:
         run: command -v 7z
 
       - name: Test
-        run: cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli
+        run: |
+          cargo test --locked --no-fail-fast -p rustyrar-core -p rustyrar-cli 2>&1 | tee "$RUNNER_TEMP/tests.log"
+          if grep "NOT TESTED" "$RUNNER_TEMP/tests.log"; then
+            echo "::error::Some tests could not use a disk image and did nothing."
+            exit 1
+          fi
 
   core:
     name: Engine (${{ matrix.os }})

@@ -2860,8 +2860,10 @@ name = "rustyrar-cli"
 version = "0.3.21"
 dependencies = [
  "clap",
+ "libc",
  "rustyrar-core",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2874,8 +2876,10 @@ dependencies = [
  "crc32fast",
  "encoding_rs",
  "flate2",
+ "libc",
  "rayon",
  "serde",
+ "serde_json",
  "sevenz-rust2",
  "tar",
  "tempfile",
